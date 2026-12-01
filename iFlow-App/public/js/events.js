@@ -2,7 +2,7 @@
 // ARCHIVO DE MANEJO DE EVENTOS
 // =================================================================================
 
-// --- IMPORTACIONES DIRECTAS DESDE LOS MÓDulos DE ORIGEN ---
+// --- IMPORTACIONES DIRECTAS DESDE LOS MÓDULOS DE ORIGEN ---
 import { switchTab, switchSubTab, switchDebtView } from './ui.js';
 import { showModal, openConfirmModal, openPaymentModal } from './ui/modales.js';
 import { formatCurrency } from './ui/utils.js';
@@ -37,7 +37,13 @@ import { renderIntelligentAnalysisSection } from './ui/reportes.ui.js';
 import { openAddProviderModal, openEditProviderModal } from './ui/proveedores.ui.js';
 import { appState, setState, WALLET_CONFIG, DEFAULT_CATEGORIES } from './state.js';
 import { addData, deleteFromDb, updateData, setData, runBatch } from './api.js';
-import { handleLogin, handleRegistration, openChangePasswordModal } from './auth.js';
+import {
+  handleLogin,
+  handleRegistration,
+  handleGoogleAuth,
+  handlePasswordReset,
+  openChangePasswordModal,
+} from './auth.js';
 import {
   serverTimestamp,
   doc,
@@ -49,8 +55,14 @@ import {
   updatePassword,
   EmailAuthProvider,
   reauthenticateWithCredential,
+  getAuth,
+  createUserWithEmailAndPassword,
 } from 'https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js';
 import { auth, db } from './firebase-config.js';
+import { showCanjeFormModal, renderPlanCanjeSection } from './ui/plancanje.ui.js';
+import { renderEmpleadosSection } from './ui/empleados.ui.js';
+import { firebaseConfig } from './firebase-config.js'; // Importar la configuración de Firebase
+import { initializeApp } from 'https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js';
 
 // Variable para el temporizador del ajuste del dólar (debounce)
 let dolarOffsetTimer;
@@ -95,7 +107,7 @@ async function logCapitalState(reason) {
  * @param {HTMLElement|null} button - El botón que inició la acción (opcional).
  * @param {string} loadingText - El texto a mostrar en el botón mientras carga (opcional).
  */
-function setGlobalLoading(isLoading, button = null, loadingText = 'Guardando...') {
+export function setGlobalLoading(isLoading, button = null, loadingText = 'Guardando...') {
   setState({ isGlobalLoading: isLoading });
 
   if (button) {
@@ -117,12 +129,12 @@ function handleManualDelete(collectionName, docId, entityName) {
   openConfirmModal(message, async () => {
     setGlobalLoading(true);
     try {
-        await deleteFromDb(collectionName, docId);
-        showModal(`${entityName} eliminado con éxito.`);
+      await deleteFromDb(collectionName, docId);
+      showModal(`${entityName} eliminado con éxito.`);
     } catch (error) {
-        showModal(`Error al eliminar: ${error.message}`, 'Error');
+      showModal(`Error al eliminar: ${error.message}`, 'Error');
     } finally {
-        setGlobalLoading(false);
+      setGlobalLoading(false);
     }
   });
 }
@@ -177,40 +189,37 @@ async function handleProcessPayment(form) {
 
           batch.update(saleRef, { debtSettled: newSettledAmount });
 
-          const paymentRecordRef = doc(collection(db, `users/${userId}/sales/${targetId}/payments`));
+          const paymentRecordRef = doc(
+            collection(db, `users/${userId}/sales/${targetId}/payments`)
+          );
           batch.set(paymentRecordRef, basePaymentRecord);
 
           for (const walletType in paymentBreakdownOriginal) {
             const paymentValue = paymentBreakdownOriginal[walletType];
             capitalUpdates[walletType] = (capital[walletType] || 0) + paymentValue;
-          }
-          // ===============================================================
-          // INICIO DE LA CORRECCIÓN
-          // Se añade la lógica para restar el monto pagado del total de deudas de clientes.
-          // ===============================================================
+          } // Se resta el monto pagado del total de deudas de clientes.
           capitalUpdates.clientDebt = (capital.clientDebt || 0) - totalPaidInUSD;
-          // ===============================================================
-          // FIN DE LA CORRECCIÓN
-          // ===============================================================
           batch.update(capitalRef, capitalUpdates);
           break;
         }
 
         case 'settleProviderDebt': {
           const debtRef = doc(db, `users/${userId}/debts`, targetId);
-          const debt = appState.debts.find((d) => d.id === debtId);
+          const debt = appState.debts.find((d) => d.id === targetId);
           const newAmount = debt.amount - totalPaidInUSD;
           if (newAmount < 0.01) {
-            batch.update(debtRef, { 
-                amount: 0, 
-                status: 'saldada', 
-                settledAt: serverTimestamp() 
+            batch.update(debtRef, {
+              amount: 0,
+              status: 'saldada',
+              settledAt: serverTimestamp(),
             });
           } else {
             batch.update(debtRef, { amount: newAmount });
           }
 
-          const paymentRecordRef = doc(collection(db, `users/${userId}/debts/${targetId}/payments`));
+          const paymentRecordRef = doc(
+            collection(db, `users/${userId}/debts/${targetId}/payments`)
+          );
           batch.set(paymentRecordRef, basePaymentRecord);
           for (const walletType in paymentBreakdownOriginal) {
             const paymentValue = paymentBreakdownOriginal[walletType];
@@ -223,12 +232,11 @@ async function handleProcessPayment(form) {
         case 'payFixedExpense': {
           const expense = fixedExpenses.find((exp) => exp.id === targetId);
           if (!expense) throw new Error('Gasto fijo no encontrado.');
-          
+
           const currentMonthID = `${new Date().getFullYear()}-${String(
             new Date().getMonth() + 1
-          ).padStart(2, '0')}`;
+          ).padStart(2, '0')}`; // 1. Registrar el pago como un gasto diario para el historial general
 
-          // 1. Registrar el pago como un gasto diario para el historial general
           const dailyExpenseRef = doc(collection(db, `users/${userId}/daily_expenses`));
           batch.set(dailyExpenseRef, {
             amountUSD: totalPaidInUSD,
@@ -241,28 +249,26 @@ async function handleProcessPayment(form) {
             originalAmount: expense.amount,
             originalCurrency: expense.currency,
             fixedExpenseParentId: targetId, // Vínculo con el gasto fijo padre
-          });
+          }); // 2. Actualizar las billeteras
 
-          // 2. Actualizar las billeteras
           for (const walletType in paymentBreakdownOriginal) {
             const paymentValue = paymentBreakdownOriginal[walletType];
             capitalUpdates[walletType] = (capital[walletType] || 0) - paymentValue;
           }
-          batch.update(capitalRef, capitalUpdates);
-          
-          // 3. Verificar si el gasto del mes ya se completó con este pago
-          const expenseTotalInUSD = expense.currency === 'ARS' ? expense.amount / exchangeRate : expense.amount;
-          
-          const paymentsThisMonth = dailyExpenses.filter(p => 
-              p.fixedExpenseParentId === targetId && 
-              p.date.startsWith(currentMonthID)
+          batch.update(capitalRef, capitalUpdates); // 3. Verificar si el gasto del mes ya se completó con este pago
+
+          const expenseTotalInUSD =
+            expense.currency === 'ARS' ? expense.amount / exchangeRate : expense.amount;
+
+          const paymentsThisMonth = dailyExpenses.filter(
+            (p) => p.fixedExpenseParentId === targetId && p.date.startsWith(currentMonthID)
           );
           const totalPaidBeforeThis = paymentsThisMonth.reduce((sum, p) => sum + p.amountUSD, 0);
           const newTotalPaid = totalPaidBeforeThis + totalPaidInUSD;
 
           if (newTotalPaid >= expenseTotalInUSD - 0.01) {
-              const fixedExpenseRef = doc(db, `users/${userId}/fixed_expenses`, targetId);
-              batch.update(fixedExpenseRef, { lastPaidMonth: currentMonthID });
+            const fixedExpenseRef = doc(db, `users/${userId}/fixed_expenses`, targetId);
+            batch.update(fixedExpenseRef, { lastPaidMonth: currentMonthID });
           }
           break;
         }
@@ -305,37 +311,37 @@ async function handleProcessPayment(form) {
 }
 
 async function handlePayFixedExpense(expenseId) {
-    const { fixedExpenses, dailyExpenses, exchangeRate, user } = appState;
-    const expense = fixedExpenses.find((exp) => exp.id === expenseId);
-    if (!expense) {
-        return showModal('No se pudo encontrar el gasto fijo seleccionado.', 'Error');
-    }
+  const { fixedExpenses, dailyExpenses, exchangeRate, user } = appState;
+  const expense = fixedExpenses.find((exp) => exp.id === expenseId);
+  if (!expense) {
+    return showModal('No se pudo encontrar el gasto fijo seleccionado.', 'Error');
+  }
 
-    const amountInUSD = expense.currency === 'ARS' ? expense.amount / exchangeRate : expense.amount;
-    const currentMonthID = `${new Date().getFullYear()}-${String(new Date().getMonth() + 1).padStart(2, '0')}`;
-    
-    // Filtrar los pagos ya realizados para este gasto en el mes actual
-    const paymentsThisMonth = dailyExpenses.filter(p => 
-        p.fixedExpenseParentId === expenseId && 
-        p.date.startsWith(currentMonthID)
-    );
+  const amountInUSD = expense.currency === 'ARS' ? expense.amount / exchangeRate : expense.amount;
+  const currentMonthID = `${new Date().getFullYear()}-${String(new Date().getMonth() + 1).padStart(
+    2,
+    '0'
+  )}`; // Filtrar los pagos ya realizados para este gasto en el mes actual
 
-    const totalPaidThisMonth = paymentsThisMonth.reduce((sum, p) => sum + p.amountUSD, 0);
-    const remainingAmount = amountInUSD - totalPaidThisMonth;
+  const paymentsThisMonth = dailyExpenses.filter(
+    (p) => p.fixedExpenseParentId === expenseId && p.date.startsWith(currentMonthID)
+  );
 
-    if (remainingAmount < 0.01) {
-        return showModal('Este gasto ya ha sido cubierto para el mes actual.', 'Información');
-    }
+  const totalPaidThisMonth = paymentsThisMonth.reduce((sum, p) => sum + p.amountUSD, 0);
+  const remainingAmount = amountInUSD - totalPaidThisMonth;
 
-    openPaymentModal({
-        paymentType: 'payFixedExpense',
-        targetId: expense.id,
-        totalAmount: remainingAmount,
-        entityName: `Gasto Fijo: ${expense.description}`,
-        allowPartial: true, // Permitir pagos parciales
-    });
+  if (remainingAmount < 0.01) {
+    return showModal('Este gasto ya ha sido cubierto para el mes actual.', 'Información');
+  }
+
+  openPaymentModal({
+    paymentType: 'payFixedExpense',
+    targetId: expense.id,
+    totalAmount: remainingAmount,
+    entityName: `Gasto Fijo: ${expense.description}`,
+    allowPartial: true, // Permitir pagos parciales
+  });
 }
-
 
 function handleSettleProviderDebt(debtId) {
   const debt = appState.debts.find((d) => d.id === debtId);
@@ -440,27 +446,32 @@ async function handleAnnulSale(saleId) {
   }
 
   const message = `¿Estás seguro de que quieres anular esta venta?<br><br>
-        - La <strong>cantidad de cada producto vendido</strong> será devuelta al stock.<br><br>
-        <strong>Importante:</strong> Esta acción <strong>NO</strong> ajustará tus billeteras automáticamente. Deberás restar los ingresos de esta venta manualmente. <br><br>
-        El producto recibido como canje (si hubo) <strong>NO</strong> se eliminará del stock.<br><br>
-        Esta acción no se puede deshacer.`;
+        - La <strong>cantidad de cada producto vendido</strong> será devuelta al stock. Si era un item único o de encargo no se creará nuevo stock. <br><br>
+        <strong>Importante:</strong> Esta acción <strong>NO</strong> ajustará tus billeteras automáticamente. Deberás restar los ingresos de esta venta manualmente. <br><br>
+        El producto recibido como canje (si hubo) <strong>NO</strong> se eliminará del stock.<br><br>
+        Esta acción no se puede deshacer.`;
   openConfirmModal(message, async () => {
     setGlobalLoading(true);
     try {
       await runBatch((batch, db, userId) => {
         if (sale.items && sale.items.length > 0) {
           sale.items.forEach((item) => {
-            const stockItemRef = doc(db, `users/${userId}/stock`, item.id);
-            const originalStockItem = appState.stock.find((s) => s.id === item.id);
+            // SOLO si el producto proviene del stock (tiene un ID)
+            if (item.id && !item.isCustomItem) {
+              const stockItemRef = doc(db, `users/${userId}/stock`, item.id);
+              const originalStockItem = appState.stock.find((s) => s.id === item.id);
 
-            if (originalStockItem) {
-              const newQuantity = (originalStockItem.quantity || 0) + 1;
-              batch.update(stockItemRef, { quantity: newQuantity });
-            } else {
-              const { salePrice, ...stockItemData } = item;
-              stockItemData.createdAt = serverTimestamp();
-              stockItemData.quantity = 1;
-              batch.set(stockItemRef, stockItemData);
+              if (originalStockItem) {
+                const newQuantity = (originalStockItem.quantity || 0) + 1;
+                batch.update(stockItemRef, { quantity: newQuantity, status: 'disponible' });
+              } else {
+                // Si ya se eliminó de stock (no debería pasar si quantity > 1), se recrea como stock=1
+                const { salePrice, ...stockItemData } = item;
+                stockItemData.createdAt = serverTimestamp();
+                stockItemData.quantity = 1;
+                stockItemData.status = 'disponible';
+                batch.set(stockItemRef, stockItemData);
+              }
             }
           });
         }
@@ -477,7 +488,7 @@ async function handleAnnulSale(saleId) {
       console.error('Error al anular la venta:', error);
       showModal(`Ocurrió un error al anular la venta: ${error.message}`, 'Error');
     } finally {
-        setGlobalLoading(false);
+      setGlobalLoading(false);
     }
   });
 }
@@ -513,9 +524,17 @@ async function handleFinalizeSaleFromReservation(reservationId) {
       clientSearchTerm: '',
       stockSearchTerm: '',
       selectedClient: saleClient,
-      items: [{ ...saleItem, salePrice: saleItem.suggestedSalePrice || 0 }],
+      items: [
+        {
+          ...saleItem,
+          salePrice: saleItem.suggestedSalePrice || 0,
+          // Propiedad para diferenciar stock real de preventa
+          isCustomItem: reservation.isCustomItem || false,
+        },
+      ],
       discount: 0,
       saleCosts: 0,
+      financeFeePercent: 0, // Reset
       salespersonId: null,
       commissionUSD: 0,
       notes: notes.trim(),
@@ -539,7 +558,11 @@ function getStockItemDataFromForm(formElement, formSuffix) {
       let value = input.type === 'checkbox' ? input.checked : input.value.trim();
       if (value !== '' && value !== null && value !== false) {
         attributes[attrName] = value;
-        if (['Producto', 'Configuración', 'Especificación', 'Almacenamiento', 'RAM', 'Tipo'].includes(attrName)) {
+        if (
+          ['Producto', 'Configuración', 'Especificación', 'Almacenamiento', 'RAM', 'Tipo'].includes(
+            attrName
+          )
+        ) {
           modelParts.push(value);
         }
       }
@@ -549,22 +572,48 @@ function getStockItemDataFromForm(formElement, formSuffix) {
   const modelName = modelParts.length > 0 ? modelParts.join(' ') : 'Producto Personalizado';
 
   const stockItemData = {
-    category: formElement.querySelector(`#stock-category-${formSuffix}, #edit-stock-category, #trade-in-category`).value,
+    category: formElement.querySelector(
+      `#stock-category-${formSuffix}, #edit-stock-category, #trade-in-category`
+    ).value,
     model: modelName,
-    serialNumber: (formElement.querySelector(`#stock-serial-${formSuffix}, #edit-stock-serial, #trade-in-serial`)?.value || '').trim().toUpperCase(),
-    phoneCost: parseFloat(formElement.querySelector(`#stock-cost-${formSuffix}, #edit-stock-cost, #trade-in-value`)?.value) || 0,
-    suggestedSalePrice: parseFloat(formElement.querySelector(`#stock-price-${formSuffix}, #edit-stock-price, #trade-in-sug-price`)?.value) || 0,
-    quantity: parseInt(formElement.querySelector(`#stock-quantity-${formSuffix}, #edit-stock-quantity`)?.value, 10) || 1,
-    details: formElement.querySelector(`#stock-details-${formSuffix}, #edit-stock-details, #trade-in-details-input`)?.value.trim() || '',
+    serialNumber: (
+      formElement.querySelector(`#stock-serial-${formSuffix}, #edit-stock-serial, #trade-in-serial`)
+        ?.value || ''
+    )
+      .trim()
+      .toUpperCase(),
+    phoneCost:
+      parseFloat(
+        formElement.querySelector(`#stock-cost-${formSuffix}, #edit-stock-cost, #trade-in-value`)
+          ?.value
+      ) || 0,
+    suggestedSalePrice:
+      parseFloat(
+        formElement.querySelector(
+          `#stock-price-${formSuffix}, #edit-stock-price, #trade-in-sug-price`
+        )?.value
+      ) || 0,
+    quantity:
+      parseInt(
+        formElement.querySelector(`#stock-quantity-${formSuffix}, #edit-stock-quantity`)?.value,
+        10
+      ) || 1,
+    details:
+      formElement
+        .querySelector(`#stock-details-${formSuffix}, #edit-stock-details, #trade-in-details-input`)
+        ?.value.trim() || '',
     attributes: attributes,
-    providerId: formElement.querySelector(`#stock-provider-${formSuffix}, #edit-stock-provider`)?.value || 'no-asignar',
+    providerId:
+      formElement.querySelector(`#stock-provider-${formSuffix}, #edit-stock-provider`)?.value ||
+      'no-asignar',
   };
 
   if (stockItemData.providerId !== 'no-asignar' && stockItemData.providerId !== 'parte-de-pago') {
     const provider = appState.userProviders.find((p) => p.id === stockItemData.providerId);
     stockItemData.providerName = provider ? provider.name : '';
   } else {
-    stockItemData.providerName = stockItemData.providerId === 'parte-de-pago' ? 'Parte de pago/Otro' : '';
+    stockItemData.providerName =
+      stockItemData.providerId === 'parte-de-pago' ? 'Parte de pago/Otro' : '';
   }
 
   return stockItemData;
@@ -829,11 +878,16 @@ async function handleSaveSale() {
     totalPaid += tradeInValue;
 
     if (Math.abs(totalSalePrice - totalPaid) > 0.01) {
-      throw new Error('El balance debe ser cero para finalizar la venta. Ajusta los montos de pago.');
+      throw new Error(
+        'El balance debe ser cero para finalizar la venta. Ajusta los montos de pago.'
+      );
     }
 
     const salespersonId = document.getElementById('salesperson-selector').value;
     const commissionUSD = parseFloat(document.getElementById('commission-amount').value) || 0;
+    const financeFeePercent = parseFloat(document.getElementById('finance-fee-percent').value) || 0;
+    const financeFeeUSD = totalSalePrice * (financeFeePercent / 100);
+
     let salespersonName = null;
     if (salespersonId) {
       const salesperson = salespeople.find((p) => p.id === salespersonId);
@@ -876,43 +930,59 @@ async function handleSaveSale() {
         salespersonId: salespersonId || null,
         salespersonName: salespersonName,
         commissionUSD: commissionUSD,
+        financeFeePercent: financeFeePercent, // Guardar %
+        financeFeeUSD: financeFeeUSD, // Guardar valor
         exchangeRateAtSale: exchangeRate,
       };
-      
-      sale.items.forEach((item) => {
-        const stockItemRef = doc(db, `users/${userId}/stock`, item.id);
-        const originalStockItem = stock.find((s) => s.id === item.id);
-        const currentQuantity = originalStockItem ? originalStockItem.quantity || 1 : 1;
 
-        if (currentQuantity > 1) {
-          batch.update(stockItemRef, { 
-            quantity: currentQuantity - 1,
-            status: 'disponible'
-          });
-        } else {
-          batch.delete(stockItemRef);
+      sale.items.forEach((item) => {
+        // Solo descontar el stock si NO es un item de preventa/encargo
+        if (!item.isCustomItem) {
+          const stockItemRef = doc(db, `users/${userId}/stock`, item.id);
+          const originalStockItem = stock.find((s) => s.id === item.id);
+          const currentQuantity = originalStockItem ? originalStockItem.quantity || 1 : 1;
+
+          if (currentQuantity > 1) {
+            batch.update(stockItemRef, {
+              quantity: currentQuantity - 1,
+              status: 'disponible',
+            });
+          } else {
+            batch.delete(stockItemRef);
+          }
         }
       });
 
       if (document.getElementById('has-trade-in').checked && tradeInValue > 0) {
         const tradeInContainer = document.getElementById('trade-in-details');
         if (tradeInContainer) {
-            const tradeInItem = getStockItemDataFromForm(tradeInContainer, 'tradein');
-            tradeInItem.createdAt = serverTimestamp();
-            tradeInItem.providerId = 'parte-de-pago';
-            tradeInItem.providerName = 'Parte de pago/Otro';
+          const tradeInItem = getStockItemDataFromForm(tradeInContainer, 'tradein');
+          tradeInItem.createdAt = serverTimestamp();
+          tradeInItem.providerId = 'parte-de-pago';
+          tradeInItem.providerName = 'Parte de pago/Otro';
 
-            saleData.tradeIn = { ...tradeInItem };
-            saleData.tradeInValueUSD = tradeInItem.phoneCost;
-            batch.set(doc(collection(db, `users/${userId}/stock`)), tradeInItem);
+          saleData.tradeIn = { ...tradeInItem };
+          saleData.tradeInValueUSD = tradeInItem.phoneCost;
+          batch.set(doc(collection(db, `users/${userId}/stock`)), tradeInItem);
         }
       }
 
       batch.set(doc(collection(db, `users/${userId}/sales`)), saleData);
 
       if (reservationId) {
+        // Si proviene de una reserva, la eliminamos y liberamos el stock si no era custom
         const reservationRef = doc(db, `users/${userId}/reservations`, reservationId);
         batch.delete(reservationRef);
+
+        // Si no era un item por encargo, liberar el stock
+        const isStockItem = sale.items.some((item) => !item.isCustomItem);
+        if (isStockItem) {
+          sale.items.forEach((item) => {
+            // Si es un item del stock (que se reservó), lo marcamos como vendido (para que no esté reservado)
+            if (item.id)
+              batch.update(doc(db, `users/${userId}/stock`, item.id), { status: 'vendido' });
+          });
+        }
       }
 
       const capitalUpdates = {};
@@ -941,6 +1011,7 @@ async function handleSaveSale() {
         items: [],
         discount: 0,
         saleCosts: 0,
+        financeFeePercent: 0, // Reset
         salespersonId: null,
         commissionUSD: 0,
         reservationId: null,
@@ -1022,6 +1093,97 @@ async function handleEditFixedExpense(form) {
   }
 }
 
+// Lógica de creación de empleado (Añadida y completada)
+async function handleCreateEmployee(email, password, adminId, firstName, lastName) {
+  const tempAppName = 'temp-employee-creation-' + Date.now();
+  const tempApp = initializeApp(firebaseConfig, tempAppName);
+  const tempAuth = getAuth(tempApp);
+
+  let employeeUid = null;
+
+  // Valores predeterminados de permisos para un nuevo empleado
+  const defaultPermissions = {
+    canAccessCapital: false,
+    canAccessSales: true,
+    canAccessClients: false,
+    canAccessStock: false,
+    canAccessUserProviders: false,
+    canAccessCategories: false,
+    canAccessProfile: true,
+  };
+
+  try {
+    // 1. Crear Auth (en la app temporal)
+    const newEmployeeCredential = await createUserWithEmailAndPassword(tempAuth, email, password);
+    employeeUid = newEmployeeCredential.user.uid;
+
+    const batch = writeBatch(db);
+
+    // 2. Escribir perfil Firestore del empleado (apuntando al Admin)
+    const employeeProfileRef = doc(db, 'users', employeeUid, 'profile', 'main');
+    const adminProfileData = appState.profile;
+
+    batch.set(employeeProfileRef, {
+      adminId: adminId,
+      email: email,
+      firstName: firstName || null,
+      lastName: lastName || null,
+      role: 'employee',
+      status: 'enabled',
+      createdAt: serverTimestamp(),
+      permissions: defaultPermissions,
+      // Datos heredados del perfil del admin
+      businessName: adminProfileData.businessName || 'Negocio (Heredado)',
+      subscriptionStatus: 'inherited',
+      marketRate: adminProfileData.marketRate || 0,
+      marketBuyRate: adminProfileData.marketBuyRate || 0,
+      dolarOffset: adminProfileData.dolarOffset || 0,
+    });
+
+    // 3. Crear config de fuente de datos (data source)
+    const employeeDataRef = doc(db, 'users', employeeUid, 'config', 'dataSource');
+    batch.set(employeeDataRef, {
+      adminId: adminId,
+      usesAdminData: true,
+      createdAt: serverTimestamp(),
+    });
+
+    // 4. Actualizar mapa del admin (managedEmployees)
+    const adminProfileRefUpdate = doc(db, 'users', adminId, 'profile', 'main');
+    batch.update(adminProfileRefUpdate, {
+      [`managedEmployees.${employeeUid}`]: {
+        email: email,
+        firstName: firstName || null,
+        lastName: lastName || null,
+        role: 'employee',
+        adminId: adminId,
+        status: 'enabled',
+        permissions: defaultPermissions,
+      },
+    });
+
+    // 5. Ejecutar todas las escrituras
+    await batch.commit();
+
+    // 6. Desloguear la app temporal (limpieza)
+    await signOut(tempAuth);
+  } catch (error) {
+    // En caso de error, si la cuenta Auth fue creada, se debe eliminar manualmente
+    console.error('Error durante la creación del empleado (manejo interno):', error);
+
+    // Si el error no es de Auth (ej. Firestore), podríamos tener una cuenta Auth huérfana.
+    if (employeeUid && !error.code?.startsWith('auth/')) {
+      // NO se puede eliminar usuarios Auth desde el cliente web de Firebase por seguridad
+      // El admin tendrá que eliminarlo desde la consola de Firebase.
+    }
+
+    // Relanzar el error para que el manejador principal del evento lo capture y muestre el modal de error
+    throw error;
+  } finally {
+    // No es necesario llamar a setGlobalLoading aquí, lo hace el manejador principal
+  }
+}
+
 // =================================================================================
 // EVENT LISTENERS PRINCIPAL
 // =================================================================================
@@ -1029,6 +1191,48 @@ async function handleEditFixedExpense(form) {
 export function setupEventListeners() {
   document.body.addEventListener('submit', async (e) => {
     const form = e.target;
+
+    if (form.id === 'plan-canje-form') {
+      e.preventDefault();
+      const button = form.querySelector('button[type="submit"]');
+      setGlobalLoading(true, button, 'Guardando...');
+
+      try {
+        const itemId = form.dataset.id;
+        const newModel = form.querySelector('#canje-modelo-input').value.trim();
+        const price89 = parseFloat(form.querySelector('#canje-89-input').value) || 0;
+        const price90 = parseFloat(form.querySelector('#canje-90-input').value) || 0;
+
+        if (!newModel) {
+          throw new Error('El modelo es obligatorio.');
+        }
+
+        const itemData = {
+          modelo: newModel,
+          '89_or_less': price89,
+          '90_or_more': price90,
+        };
+
+        if (itemId) {
+          // Editar existente
+          await updateData('planCanje', itemId, itemData);
+          showModal('Modelo de canje actualizado con éxito.', 'Éxito');
+        } else {
+          // Añadir nuevo
+          itemData.createdAt = serverTimestamp();
+          await addData('planCanje', itemData);
+          showModal('Modelo de canje agregado con éxito.', 'Éxito');
+        }
+        document.getElementById('modal-container').innerHTML = ''; // Cierra el modal
+      } catch (error) {
+        console.error('Error al guardar ítem de canje:', error);
+        showModal(`Error al guardar el modelo: ${error.message}`, 'Error');
+      } finally {
+        setGlobalLoading(false, button);
+      }
+      return;
+    }
+
     if (
       form.closest('.modal-content') ||
       [
@@ -1208,6 +1412,42 @@ export function setupEventListeners() {
           }
           break;
         }
+        case 'add-employee-form': {
+          if (appState.role !== 'admin') {
+            /* ... */ return;
+          } // Recolectar datos del formulario
+
+          const email = form.querySelector('#employee-email').value;
+          const password = form.querySelector('#employee-password').value;
+          const firstName = form.querySelector('#employee-first-name').value;
+          const lastName = form.querySelector('#employee-last-name').value;
+          const button = form.querySelector('button[type="submit"]');
+          setGlobalLoading(true, button, 'Creando...');
+
+          try {
+            const adminId = appState.user.uid;
+            // Llama a la función de creación con la nueva lógica completa
+            await handleCreateEmployee(email, password, adminId, firstName, lastName);
+
+            showModal(
+              `Cuenta de empleado creada para ${email}. Comparte la contraseña inicial.`,
+              'Éxito'
+            );
+            form.reset();
+            await renderEmpleadosSection(appState); // Re-renderizar sección
+          } catch (error) {
+            console.error('[Events] Error en creación de empleado:', error);
+            let msg = `Error al crear empleado: ${error.message}`;
+            if (error.code === 'auth/email-already-in-use')
+              msg = `El email ${email} ya está registrado.`;
+            else if (error.code === 'auth/weak-password')
+              msg = 'La contraseña debe tener al menos 6 caracteres.';
+            showModal(msg, 'Error al Crear Empleado');
+          } finally {
+            setGlobalLoading(false, button);
+          }
+          break;
+        }
         case 'salesperson-form-modal': {
           const button = document.querySelector(`button[type="submit"][form="${form.id}"]`);
           setGlobalLoading(true, button);
@@ -1286,128 +1526,211 @@ export function setupEventListeners() {
           }
           break;
         }
+        // Dentro del listener 'submit' en js/events.js
+
+        // Dentro del listener 'submit' en js/events.js
+
         case 'reservation-form': {
-            const button = document.querySelector(`button[type="submit"][form="${form.id}"]`);
-            setGlobalLoading(true, button, 'Guardando...');
-            try {
-                const { reservationForm, exchangeRate, capital } = appState;
-                if (!reservationForm.selectedClient || !reservationForm.selectedItem) {
-                    throw new Error('Debes seleccionar un cliente y un producto.');
-                }
+          const button = document.querySelector(`button[type="submit"][form="${form.id}"]`);
+          setGlobalLoading(true, button, 'Guardando...'); // Muestra estado de carga
 
-                const paymentInputs = form.querySelectorAll('.payment-input-reservation');
-                const paymentBreakdownOriginal = {};
-                let totalDepositUSD = 0;
+          try {
+            // 1. Obtener estado relevante y determinar tipo de item TEMPRANO
+            const { reservationForm, exchangeRate, capital } = appState;
+            let isCustomItem = reservationForm.isCustomItem; // Declaración al inicio
 
-                paymentInputs.forEach(input => {
-                    const value = parseFloat(input.value) || 0;
-                    if (value > 0) {
-                        const walletType = input.dataset.payment;
-                        paymentBreakdownOriginal[walletType] = value;
-                        const isArs = walletType === 'ars' || walletType === 'mp';
-                        totalDepositUSD += isArs ? value / exchangeRate : value;
-                    }
-                });
+            // 2. --- VALIDACIONES ESENCIALES ---
 
-                const hasDeposit = totalDepositUSD > 0;
+            // Validar Cliente (AHORA ES OPCIONAL)
+            // Ya no se lanza error si no hay cliente seleccionado.
+            // Se usará un nombre genérico si no se selecciona.
+            // if (!reservationForm.selectedClient) {
+            //     throw new Error('Debes seleccionar un cliente.');
+            // }
 
-                const reservationData = {
-                    clientId: reservationForm.selectedClient.id,
-                    customerName: reservationForm.selectedClient.name,
-                    itemId: reservationForm.selectedItem.id,
-                    item: reservationForm.selectedItem,
-                    hasDeposit,
-                    depositAmountUSD: totalDepositUSD,
-                    depositPaymentBreakdown: paymentBreakdownOriginal,
-                    notes: form.querySelector('#reservation-notes').value.trim(),
-                    createdAt: serverTimestamp(),
-                    status: 'active',
-                };
-
-                await runBatch(async (batch, db, userId) => {
-                    const reservationRef = doc(collection(db, `users/${userId}/reservations`));
-                    batch.set(reservationRef, reservationData);
-
-                    const stockItemRef = doc(db, `users/${userId}/stock`, reservationForm.selectedItem.id);
-                    batch.update(stockItemRef, { status: 'reservado' });
-
-                    if (hasDeposit) {
-                        const capitalRef = doc(db, `users/${userId}/capital`, 'summary');
-                        const capitalUpdates = {};
-                        for (const walletType in paymentBreakdownOriginal) {
-                            const paymentValue = paymentBreakdownOriginal[walletType];
-                            capitalUpdates[walletType] = (capital[walletType] || 0) + paymentValue;
-                        }
-                        batch.update(capitalRef, capitalUpdates);
-                    }
-                });
-
-                await logCapitalState(`Reserva creada para ${reservationForm.selectedClient.name}`);
-                document.getElementById('modal-container').innerHTML = '';
-                showModal('Reserva creada con éxito.');
-
-            } catch (error) {
-                showModal(`Error al guardar la reserva: ${error.message}`, 'Error');
-            } finally {
-                setGlobalLoading(false, button);
-            }
-            break;
-        }
-        case 'edit-product-options-form': {
-            const button = document.querySelector(`button[type="submit"][form="${form.id}"]`);
-            setGlobalLoading(true, button);
-            try {
-                const { categoryId, productAttributeId, productName } = form.dataset;
-                const category = appState.categories.find(c => c.id === categoryId);
-                if (!category) throw new Error('Categoría no encontrada.');
-
-                const updatedAttributes = JSON.parse(JSON.stringify(category.attributes));
-
-                form.querySelectorAll('.dependent-attribute-editor').forEach(editor => {
-                    const dependentAttrId = editor.dataset.attrId;
-                    const newOptions = Array.from(editor.querySelectorAll('.attribute-option-item'))
-                                            .map(item => item.dataset.optionValue)
-                                            .filter(Boolean);
-
-                    const attributeToUpdate = updatedAttributes.find(attr => attr.id === dependentAttrId);
-                    if (attributeToUpdate && typeof attributeToUpdate.options === 'object') {
-                        attributeToUpdate.options[productName] = newOptions;
-                    }
-                });
-
-                await updateData('categories', categoryId, { attributes: updatedAttributes });
-                document.getElementById('modal-container').innerHTML = '';
-                showModal(`Opciones para "${productName}" actualizadas con éxito.`);
-            } catch (err) {
-                showModal(`Error al guardar las opciones: ${err.message}`);
-            } finally {
-                setGlobalLoading(false, button);
-            }
-            break;
-        }
-        case 'add-dependent-attribute-form': {
-            const { categoryId, productAttributeId, productName } = form.dataset;
-            const category = appState.categories.find(c => c.id === categoryId);
-            if (!category) return;
-
-            const name = form.querySelector('#new-dependent-attr-name').value.trim();
-            if (!name) {
-                showModal('El nombre del atributo no puede estar vacío.', 'Error');
-                return;
+            // Validar Item (Depende si es custom o de stock)
+            if (isCustomItem) {
+              // Validación para artículo por encargo
+              const model = form.querySelector('#custom-item-model').value.trim();
+              const category = form.querySelector('#custom-item-category').value;
+              const suggestedSalePrice =
+                parseFloat(form.querySelector('#custom-item-price').value) || 0;
+              if (!model || !category || suggestedSalePrice <= 0) {
+                throw new Error(
+                  'Para artículos por encargo, debes completar Modelo, Categoría y Precio Sugerido.'
+                );
+              }
+            } else {
+              // Validación para artículo de stock
+              if (!reservationForm.selectedItem) {
+                throw new Error('Debes seleccionar un producto de stock para reservar.');
+              }
             }
 
-            const newAttribute = {
-                id: `attr-${Date.now()}`,
-                name: name,
-                type: 'select',
-                dependsOn: productAttributeId,
-                options: { [productName]: [] }
+            // 3. --- RECOLECCIÓN DE DATOS DEL ITEM ---
+            let itemData;
+            let itemId = null;
+
+            if (isCustomItem) {
+              // Recolectar datos del formulario para item custom (ya validados)
+              const model = form.querySelector('#custom-item-model').value.trim();
+              const category = form.querySelector('#custom-item-category').value.trim();
+              const suggestedSalePrice =
+                parseFloat(form.querySelector('#custom-item-price').value) || 0;
+              const notes = form.querySelector('#custom-item-notes')?.value.trim() || '';
+
+              itemData = {
+                category: category,
+                model: model,
+                suggestedSalePrice: suggestedSalePrice,
+                phoneCost: 0,
+                serialNumber: 'ENCARGO',
+                attributes: { Tipo: 'Preventa/Encargo' },
+                quantity: 1,
+                details: notes || 'Artículo pendiente de compra/ingreso a stock.',
+              };
+            } else {
+              itemData = reservationForm.selectedItem;
+              itemId = itemData.id;
+            }
+
+            // 4. --- PROCESAR SEÑA (Depósito) ---
+            const paymentInputs = form.querySelectorAll('.payment-input-reservation');
+            const paymentBreakdownOriginal = {};
+            let totalDepositUSD = 0;
+
+            paymentInputs.forEach((input) => {
+              const value = parseFloat(input.value) || 0;
+              if (value > 0) {
+                const walletType = input.dataset.payment;
+                paymentBreakdownOriginal[walletType] = value;
+                const isArs = walletType === 'ars' || walletType === 'mp';
+                totalDepositUSD += isArs ? value / exchangeRate : value;
+              }
+            });
+            const hasDeposit = totalDepositUSD > 0;
+
+            // 5. --- CONSTRUIR OBJETO DE RESERVA (Cliente opcional) ---
+            const customerId = reservationForm.selectedClient?.id || null; // ID o null
+            const customerName = reservationForm.selectedClient?.name || 'Cliente Anónimo'; // Nombre o genérico
+
+            const reservationData = {
+              clientId: customerId, // Puede ser null
+              customerName: customerName, // Nombre o genérico
+              itemId: itemId,
+              item: itemData,
+              isCustomItem: isCustomItem,
+              hasDeposit: hasDeposit,
+              depositAmountUSD: totalDepositUSD,
+              depositPaymentBreakdown: paymentBreakdownOriginal,
+              notes: form.querySelector('#reservation-notes').value.trim(),
+              createdAt: serverTimestamp(),
+              status: 'active',
             };
 
-            const updatedAttributes = [...category.attributes, newAttribute];
+            // 6. --- EJECUTAR OPERACIONES EN BASE DE DATOS (BATCH) ---
+            await runBatch(async (batch, db, userId) => {
+              const reservationRef = doc(collection(db, `users/${userId}/reservations`));
+              batch.set(reservationRef, reservationData);
+
+              if (itemId && !isCustomItem) {
+                const stockItemRef = doc(db, `users/${userId}/stock`, itemId);
+                batch.update(stockItemRef, { status: 'reservado' });
+              }
+
+              if (hasDeposit) {
+                const capitalRef = doc(db, `users/${userId}/capital`, 'summary');
+                const capitalUpdates = {};
+                for (const walletType in paymentBreakdownOriginal) {
+                  const paymentValue = paymentBreakdownOriginal[walletType];
+                  capitalUpdates[walletType] = (capital[walletType] || 0) + paymentValue;
+                }
+                batch.update(capitalRef, capitalUpdates);
+              }
+            });
+
+            // 7. --- ACCIONES POST-GUARDADO ---
+            await logCapitalState(`Reserva creada para ${customerName}`); // Usar customerName
+            document.getElementById('modal-container').innerHTML = '';
+            showModal('Reserva creada con éxito.');
+
+            setState({
+              reservationForm: {
+                // Resetear el estado
+                selectedClient: null,
+                clientSearchTerm: '',
+                stockSearchTerm: '',
+                selectedItem: null,
+                isCustomItem: false,
+                itemDetails: { model: '', category: '', suggestedSalePrice: 0, notes: '' },
+              },
+            });
+          } catch (error) {
+            showModal(`Error al guardar la reserva: ${error.message}`, 'Error');
+            console.error('Error detallado al guardar reserva:', error);
+          } finally {
+            setGlobalLoading(false, button);
+          }
+          break; // Fin del case
+        }
+
+        case 'edit-product-options-form': {
+          const button = document.querySelector(`button[type="submit"][form="${form.id}"]`);
+          setGlobalLoading(true, button);
+          try {
+            const { categoryId, productAttributeId, productName } = form.dataset;
+            const category = appState.categories.find((c) => c.id === categoryId);
+            if (!category) throw new Error('Categoría no encontrada.');
+
+            const updatedAttributes = JSON.parse(JSON.stringify(category.attributes));
+
+            form.querySelectorAll('.dependent-attribute-editor').forEach((editor) => {
+              const dependentAttrId = editor.dataset.attrId;
+              const newOptions = Array.from(editor.querySelectorAll('.attribute-option-item'))
+                .map((item) => item.dataset.optionValue)
+                .filter(Boolean);
+
+              const attributeToUpdate = updatedAttributes.find(
+                (attr) => attr.id === dependentAttrId
+              );
+              if (attributeToUpdate && typeof attributeToUpdate.options === 'object') {
+                attributeToUpdate.options[productName] = newOptions;
+              }
+            });
+
             await updateData('categories', categoryId, { attributes: updatedAttributes });
-            openEditProductOptionsModal(categoryId, productName);
-            break;
+            document.getElementById('modal-container').innerHTML = '';
+            showModal(`Opciones para "${productName}" actualizadas con éxito.`);
+          } catch (err) {
+            showModal(`Error al guardar las opciones: ${err.message}`);
+          } finally {
+            setGlobalLoading(false, button);
+          }
+          break;
+        }
+        case 'add-dependent-attribute-form': {
+          const { categoryId, productAttributeId, productName } = form.dataset;
+          const category = appState.categories.find((c) => c.id === categoryId);
+          if (!category) return;
+
+          const name = form.querySelector('#new-dependent-attr-name').value.trim();
+          if (!name) {
+            showModal('El nombre del atributo no puede estar vacío.', 'Error');
+            return;
+          }
+
+          const newAttribute = {
+            id: `attr-${Date.now()}`,
+            name: name,
+            type: 'select',
+            dependsOn: productAttributeId,
+            options: { [productName]: [] },
+          };
+
+          const updatedAttributes = [...category.attributes, newAttribute];
+          await updateData('categories', category.id, { attributes: updatedAttributes });
+          openEditProductOptionsModal(categoryId, productName);
+          break;
         }
       }
     } catch (err) {
@@ -1418,81 +1741,125 @@ export function setupEventListeners() {
   document.body.addEventListener('click', async (e) => {
     const target = e.target;
 
+    if (target.id === 'add-canje-item-btn') {
+      showCanjeFormModal(); // Abre modal para agregar
+      return;
+    }
+
+    const editBtn = target.closest('.edit-canje-btn');
+    if (editBtn) {
+      const itemData = JSON.parse(editBtn.dataset.item);
+      showCanjeFormModal(itemData); // Abre modal para editar
+      return;
+    }
+
+    const deleteBtn = target.closest('.delete-canje-btn');
+    if (deleteBtn) {
+      const id = deleteBtn.dataset.id;
+      const modelo = deleteBtn.dataset.modelo;
+      openConfirmModal(
+        `¿Estás seguro de que quieres eliminar el modelo ${modelo} de tu lista de plan canje?`,
+        async () => {
+          setGlobalLoading(true);
+          try {
+            await deleteFromDb('planCanje', id);
+            showModal('Modelo eliminado correctamente.');
+          } catch (error) {
+            showModal(`Error al eliminar: ${error.message}`, 'Error');
+          } finally {
+            setGlobalLoading(false);
+          }
+        }
+      );
+      return;
+    }
+
     const loadMoreButton = target.closest('.load-more-btn');
     if (loadMoreButton) {
-        const listKey = loadMoreButton.dataset.listKey;
-        if (listKey && appState.ui.pages[listKey]) {
-            const currentPage = appState.ui.pages[listKey];
-            setState({
-                ui: {
-                    pages: {
-                        ...appState.ui.pages,
-                        [listKey]: currentPage + 1,
-                    },
-                },
-            });
-        }
-        return;
+      const listKey = loadMoreButton.dataset.listKey;
+      if (listKey && appState.ui.pages[listKey]) {
+        const currentPage = appState.ui.pages[listKey];
+        setState({
+          ui: {
+            pages: {
+              ...appState.ui.pages,
+              [listKey]: currentPage + 1,
+            },
+          },
+        });
+      }
+      return;
     }
 
     if (target.closest('.delete-attribute-option-btn')) {
-        const button = target.closest('.delete-attribute-option-btn');
-        const { categoryId, productName, attrId, optionValue } = button.dataset;
-        const category = appState.categories.find(c => c.id === categoryId);
-        if (!category) return;
+      const button = target.closest('.delete-attribute-option-btn');
+      const { categoryId, productName, attrId, optionValue } = button.dataset;
+      const category = appState.categories.find((c) => c.id === categoryId);
+      if (!category) return;
 
-        const updatedAttributes = JSON.parse(JSON.stringify(category.attributes));
-        const attributeToUpdate = updatedAttributes.find(attr => attr.id === attrId);
+      const updatedAttributes = JSON.parse(JSON.stringify(category.attributes));
+      const attributeToUpdate = updatedAttributes.find((attr) => attr.id === attrId);
 
-        if (attributeToUpdate && typeof attributeToUpdate.options === 'object' && attributeToUpdate.options[productName]) {
-            attributeToUpdate.options[productName] = attributeToUpdate.options[productName].filter(opt => opt !== optionValue);
-            await updateData('categories', categoryId, { attributes: updatedAttributes });
-            openEditProductOptionsModal(categoryId, productName);
-        }
-        return;
+      if (
+        attributeToUpdate &&
+        typeof attributeToUpdate.options === 'object' &&
+        attributeToUpdate.options[productName]
+      ) {
+        attributeToUpdate.options[productName] = attributeToUpdate.options[productName].filter(
+          (opt) => opt !== optionValue
+        );
+        await updateData('categories', categoryId, { attributes: updatedAttributes });
+        openEditProductOptionsModal(categoryId, productName);
+      }
+      return;
     }
 
     if (target.closest('.delete-dependent-attribute-btn')) {
-        const button = target.closest('.delete-dependent-attribute-btn');
-        const { categoryId, productName, attrIdToDelete } = button.dataset;
-        const category = appState.categories.find(c => c.id === categoryId);
+      const button = target.closest('.delete-dependent-attribute-btn');
+      const { categoryId, productName, attrIdToDelete } = button.dataset;
+      const category = appState.categories.find((c) => c.id === categoryId);
+      if (!category) return;
+
+      openConfirmModal(
+        `¿Seguro que quieres eliminar este atributo y todas sus opciones para este producto?`,
+        async () => {
+          const updatedAttributes = category.attributes.filter(
+            (attr) => attr.id !== attrIdToDelete
+          );
+          await updateData('categories', categoryId, { attributes: updatedAttributes });
+          openEditProductOptionsModal(categoryId, productName);
+        }
+      );
+      return;
+    }
+
+    if (target.closest('.add-attribute-option-btn')) {
+      const button = target.closest('.add-attribute-option-btn');
+      const { categoryId, productName, attrId } = button.dataset;
+      const input = button.previousElementSibling;
+      const newOptionValue = input.value.trim();
+
+      if (newOptionValue) {
+        const category = appState.categories.find((c) => c.id === categoryId);
         if (!category) return;
 
-        openConfirmModal(`¿Seguro que quieres eliminar este atributo y todas sus opciones para este producto?`, async () => {
-            const updatedAttributes = category.attributes.filter(attr => attr.id !== attrIdToDelete);
+        const updatedAttributes = JSON.parse(JSON.stringify(category.attributes));
+        const attributeToUpdate = updatedAttributes.find((attr) => attr.id === attrId);
+
+        if (attributeToUpdate && typeof attributeToUpdate.options === 'object') {
+          if (!attributeToUpdate.options[productName]) {
+            attributeToUpdate.options[productName] = [];
+          }
+          if (!attributeToUpdate.options[productName].includes(newOptionValue)) {
+            attributeToUpdate.options[productName].push(newOptionValue);
             await updateData('categories', categoryId, { attributes: updatedAttributes });
             openEditProductOptionsModal(categoryId, productName);
-        });
-        return;
-    }
-    
-    if (target.closest('.add-attribute-option-btn')) {
-        const button = target.closest('.add-attribute-option-btn');
-        const { categoryId, productName, attrId } = button.dataset;
-        const input = button.previousElementSibling;
-        const newOptionValue = input.value.trim();
-
-        if (newOptionValue) {
-            const category = appState.categories.find(c => c.id === categoryId);
-            if (!category) return;
-
-            const updatedAttributes = JSON.parse(JSON.stringify(category.attributes));
-            const attributeToUpdate = updatedAttributes.find(attr => attr.id === attrId);
-
-            if (attributeToUpdate && typeof attributeToUpdate.options === 'object') {
-                if (!attributeToUpdate.options[productName]) {
-                    attributeToUpdate.options[productName] = [];
-                }
-                if (!attributeToUpdate.options[productName].includes(newOptionValue)) {
-                    attributeToUpdate.options[productName].push(newOptionValue);
-                    await updateData('categories', categoryId, { attributes: updatedAttributes });
-                    openEditProductOptionsModal(categoryId, productName);
-                } else {
-                    input.value = '';
-                }
-            }
+          } else {
+            input.value = '';
+          }
         }
-        return;
+      }
+      return;
     }
 
     const element = target.closest(
@@ -1574,7 +1941,11 @@ export function setupEventListeners() {
     if (target.closest('.reservation-client-result')) {
       const client = JSON.parse(target.closest('.reservation-client-result').dataset.client);
       setState({
-        reservationForm: { ...appState.reservationForm, selectedClient: client, clientSearchTerm: '' },
+        reservationForm: {
+          ...appState.reservationForm,
+          selectedClient: client,
+          clientSearchTerm: '',
+        },
       });
       openReservationModal(appState);
       return;
@@ -1582,7 +1953,12 @@ export function setupEventListeners() {
     if (target.closest('.reservation-stock-result')) {
       const item = JSON.parse(target.closest('.reservation-stock-result').dataset.stock);
       setState({
-        reservationForm: { ...appState.reservationForm, selectedItem: item, stockSearchTerm: '' },
+        reservationForm: {
+          ...appState.reservationForm,
+          selectedItem: item,
+          stockSearchTerm: '',
+          isCustomItem: false,
+        },
       });
       openReservationModal(appState);
       return;
@@ -1594,6 +1970,20 @@ export function setupEventListeners() {
     }
     if (target.id === 'remove-reservation-item-btn') {
       setState({ reservationForm: { ...appState.reservationForm, selectedItem: null } });
+      openReservationModal(appState);
+      return;
+    }
+    // Manejo de alternancia de item de Encargo/Custom
+    if (target.id === 'toggle-custom-item-btn') {
+      const isCurrentlyCustom = appState.reservationForm.isCustomItem;
+      setState({
+        reservationForm: {
+          ...appState.reservationForm,
+          isCustomItem: !isCurrentlyCustom,
+          selectedItem: null, // Aseguramos que no hay item de stock seleccionado
+          stockSearchTerm: '',
+        },
+      });
       openReservationModal(appState);
       return;
     }
@@ -1657,15 +2047,19 @@ export function setupEventListeners() {
         document.getElementById('show-register')?.classList.remove('hidden');
         document.getElementById('show-login')?.classList.add('hidden');
       },
+      'forgot-password-btn': () =>
+        handlePasswordReset(document.getElementById('login-email')?.value),
+      'google-login-btn': () => handleGoogleAuth(),
+      'google-register-btn': () => handleGoogleAuth(),
       'logout-from-trial-screen': () => signOut(auth),
       'change-password-btn': () => openChangePasswordModal(),
       'logout-button': () => signOut(auth),
       'manage-subscription-btn': () => {
         showModal(
           `Para gestionar tu suscripción (cambiar método de pago, cancelar, etc.), por favor sigue estos pasos:<br><br>
-          1. Ingresa a tu cuenta de <b>Mercado Pago</b>.<br>
-          2. Ve a la sección "<b>Suscripciones</b>".<br>
-          3. Busca la suscripción de <b>iFlow</b> y selecciona "<b>Cancelar suscripción</b>".`,
+          1. Ingresa a tu cuenta de <b>Mercado Pago</b>.<br>
+          2. Ve a la sección "<b>Suscripciones</b>".<br>
+          3. Busca la suscripción de <b>iFlow</b> y selecciona "<b>Cancelar suscripción</b>".`,
           'Gestionar Suscripción'
         );
       },
@@ -1702,7 +2096,12 @@ export function setupEventListeners() {
 
         document.getElementById('modal-container').innerHTML = '';
         setGlobalLoading(true, button, 'Redirigiendo...');
-        await setData('profile', 'main', { subscriptionStatus: 'pending_payment_validation' }, true);
+        await setData(
+          'profile',
+          'main',
+          { subscriptionStatus: 'pending_payment_validation' },
+          true
+        );
         setGlobalLoading(false, button);
       },
       'toggle-sale-form-btn': () =>
@@ -1747,10 +2146,12 @@ export function setupEventListeners() {
         const name = prompt('Nombre de la nueva categoría:');
         if (name && name.trim()) {
           const newId = name.trim().toLowerCase().replace(/\s+/g, '-');
-          const mainProductAttrName = prompt('¿Cómo se llama el atributo principal de esta categoría? (Ej: Producto, Modelo, Título)');
+          const mainProductAttrName = prompt(
+            '¿Cómo se llama el atributo principal de esta categoría? (Ej: Producto, Modelo, Título)'
+          );
           if (!mainProductAttrName || !mainProductAttrName.trim()) {
-              showModal('Se requiere un nombre para el atributo principal.', 'Error');
-              return;
+            showModal('Se requiere un nombre para el atributo principal.', 'Error');
+            return;
           }
           const newCategoryData = {
             name: name.trim(),
@@ -1767,7 +2168,8 @@ export function setupEventListeners() {
           await setData('categories', newId, newCategoryData);
         }
       },
-      'edit-category-name-btn': () => setState({ categoryManager: { isEditingCategoryName: true } }),
+      'edit-category-name-btn': () =>
+        setState({ categoryManager: { isEditingCategoryName: true } }),
       'save-category-name-btn': async () => {
         const { selectedCategoryId } = appState.categoryManager;
         const newName = document.getElementById('edit-category-name-input')?.value.trim();
@@ -1799,32 +2201,37 @@ export function setupEventListeners() {
       'add-reservation-btn': () => {
         setState({
           reservationForm: {
+            ...appState.reservationForm,
             clientSearchTerm: '',
             stockSearchTerm: '',
             selectedClient: null,
             selectedItem: null,
+            isCustomItem: false,
           },
         });
         openReservationModal(appState);
+        return;
       },
       'add-salesperson-btn': () => openAddSalespersonModal(),
       'add-provider-btn': () => openAddProviderModal(),
-      'back-to-salespeople-list': () => setState({ ui: { ...appState.ui, selectedSalespersonId: null } }),
+      'back-to-salespeople-list': () =>
+        setState({ ui: { ...appState.ui, selectedSalespersonId: null } }),
       'add-new-product-to-category-btn': async () => {
         const { selectedCategoryId } = appState.categoryManager;
-        const category = appState.categories.find(c => c.id === selectedCategoryId);
+        const category = appState.categories.find((c) => c.id === selectedCategoryId);
         if (!category) return;
-
         const newProductName = prompt(`Añadir nuevo producto a la categoría "${category.name}":`);
         if (newProductName && newProductName.trim()) {
-            const productAttribute = category.attributes.find(attr => attr.id.startsWith('attr-product-') || attr.name === 'Producto');
-            if (productAttribute && Array.isArray(productAttribute.options)) {
-                const updatedOptions = [newProductName.trim(), ...productAttribute.options];
-                const updatedAttributes = category.attributes.map(attr =>
-                    attr.id === productAttribute.id ? { ...attr, options: updatedOptions } : attr
-                );
-                await updateData('categories', category.id, { attributes: updatedAttributes });
-            }
+          const productAttribute = category.attributes.find(
+            (attr) => attr.id.startsWith('attr-product-') || attr.name === 'Producto'
+          );
+          if (productAttribute && Array.isArray(productAttribute.options)) {
+            const updatedOptions = [newProductName.trim(), ...productAttribute.options];
+            const updatedAttributes = category.attributes.map((attr) =>
+              attr.id === productAttribute.id ? { ...attr, options: updatedOptions } : attr
+            );
+            await updateData('categories', category.id, { attributes: updatedAttributes });
+          }
         }
       },
     };
@@ -1835,59 +2242,67 @@ export function setupEventListeners() {
 
     const classActionMap = {
       'debt-view-btn': () => {
-          const { hub, view } = dataset;
-          if (hub === 'operaciones-deudas') {
-              setState({ ui: { ...appState.ui, activeOperacionesDebtsTab: view } });
-          } else if (hub === 'clientes-deudas') {
-              setState({ ui: { ...appState.ui, activeClientesDebtsTab: view } });
-          }
+        const { hub, view } = dataset;
+        if (hub === 'operaciones-deudas') {
+          setState({ ui: { ...appState.ui, activeOperacionesDebtsTab: view } });
+        } else if (hub === 'clientes-deudas') {
+          setState({ ui: { ...appState.ui, activeClientesDebtsTab: view } });
+        }
       },
       'edit-product-options-btn': () => {
-          const { productName } = dataset;
-          const { selectedCategoryId } = appState.categoryManager;
-          openEditProductOptionsModal(selectedCategoryId, productName);
+        const { productName } = dataset;
+        const { selectedCategoryId } = appState.categoryManager;
+        openEditProductOptionsModal(selectedCategoryId, productName);
       },
       'delete-product-from-category-btn': async () => {
         const { productName } = dataset;
         const { selectedCategoryId } = appState.categoryManager;
-        const category = appState.categories.find(c => c.id === selectedCategoryId);
+        const category = appState.categories.find((c) => c.id === selectedCategoryId);
         if (!category) return;
 
-        openConfirmModal(`¿Seguro que quieres eliminar el producto "${productName}" de la lista? Esto no afectará a los items ya registrados en stock.`, async () => {
-            const productAttribute = category.attributes.find(attr => attr.id.startsWith('attr-product-') || attr.name === 'Producto');
+        openConfirmModal(
+          `¿Seguro que quieres eliminar el producto "${productName}" de la lista? Esto no afectará a los items ya registrados en stock.`,
+          async () => {
+            const productAttribute = category.attributes.find(
+              (attr) => attr.id.startsWith('attr-product-') || attr.name === 'Producto'
+            );
             if (productAttribute && Array.isArray(productAttribute.options)) {
-                const updatedOptions = productAttribute.options.filter(opt => opt !== productName);
-                const updatedAttributes = category.attributes.map(attr => {
-                    if (attr.id === productAttribute.id) {
-                        return { ...attr, options: updatedOptions };
-                    }
-                    if (attr.dependsOn === productAttribute.id && typeof attr.options === 'object') {
-                        const newDependentOptions = { ...attr.options };
-                        delete newDependentOptions[productName];
-                        return { ...attr, options: newDependentOptions };
-                    }
-                    return attr;
-                });
-                await updateData('categories', category.id, { attributes: updatedAttributes });
+              const updatedOptions = productAttribute.options.filter((opt) => opt !== productName);
+              const updatedAttributes = category.attributes.map((attr) => {
+                if (attr.id === productAttribute.id) {
+                  return { ...attr, options: updatedOptions };
+                }
+                if (attr.dependsOn === productAttribute.id && typeof attr.options === 'object') {
+                  const newDependentOptions = { ...attr.options };
+                  delete newDependentOptions[productName];
+                  return { ...attr, options: newDependentOptions };
+                }
+                return attr;
+              });
+              await updateData('categories', category.id, { attributes: updatedAttributes });
             }
-        });
+          }
+        );
       },
-      // ===============================================================
-      // INICIO DE MODIFICACIÓN: Se corrige el manejador de los filtros de fecha
-      // ===============================================================
       'filter-btn': () => {
         const { hub, period } = dataset;
         if (hub === 'dashboard') {
-            setState({ ui: { ...appState.ui, dashboard: { ...appState.ui.dashboard, dashboardPeriod: period } } });
+          setState({
+            ui: {
+              ...appState.ui,
+              dashboard: { ...appState.ui.dashboard, dashboardPeriod: period },
+            },
+          });
         } else if (hub === 'analysis') {
-            setState({ ui: { ...appState.ui, analysis: { ...appState.ui.analysis, analysisPeriod: period } } });
+          setState({
+            ui: { ...appState.ui, analysis: { ...appState.ui.analysis, analysisPeriod: period } },
+          });
         } else if (hub === 'capital') {
-            setState({ ui: { ...appState.ui, capital: { ...appState.ui.capital, capitalPeriod: period } } });
+          setState({
+            ui: { ...appState.ui, capital: { ...appState.ui.capital, capitalPeriod: period } },
+          });
         }
       },
-      // ===============================================================
-      // FIN DE MODIFICACIÓN
-      // ===============================================================
       'category-manager-item': () => {
         if (dataset.categoryId) {
           setState({
@@ -1946,10 +2361,10 @@ export function setupEventListeners() {
         openConfirmModal('¿Seguro que quieres eliminar este item del stock?', async () => {
           setGlobalLoading(true);
           try {
-              await deleteFromDb('stock', dataset.id);
-              await logCapitalState(`Stock eliminado: ${itemName}`);
+            await deleteFromDb('stock', dataset.id);
+            await logCapitalState(`Stock eliminado: ${itemName}`);
           } finally {
-              setGlobalLoading(false);
+            setGlobalLoading(false);
           }
         });
       },
@@ -2030,6 +2445,12 @@ export function setupEventListeners() {
           )}. Esta acción <strong>devolverá el monto de la seña</strong> a tus billeteras.`;
         }
 
+        // Si no es un item de stock, no se libera stock
+        const isStockItem = !reservation.isCustomItem;
+        if (!isStockItem) {
+          message = `¿Seguro que quieres cancelar esta reserva/encargo? No hay stock físico asociado a liberar.`;
+        }
+
         openConfirmModal(message, async () => {
           setGlobalLoading(true);
           try {
@@ -2037,14 +2458,17 @@ export function setupEventListeners() {
               const reservationRef = doc(db, `users/${userId}/reservations`, reservationId);
               batch.delete(reservationRef);
 
-              const stockItemRef = doc(db, `users/${userId}/stock`, reservation.itemId);
-              batch.update(stockItemRef, { status: 'disponible' });
+              // Solo liberar stock si era un item de stock (y tenía ID)
+              if (isStockItem && reservation.itemId) {
+                const stockItemRef = doc(db, `users/${userId}/stock`, reservation.itemId);
+                batch.update(stockItemRef, { status: 'disponible' });
+              }
 
               if (reservation.hasDeposit && reservation.depositPaymentBreakdown) {
                 const capitalRef = doc(db, `users/${userId}/capital`, 'summary');
                 const capitalUpdates = {};
                 for (const walletType in reservation.depositPaymentBreakdown) {
-                  const paymentValue = reservation.depositPaymentBreakdown[walletType];
+                  const paymentValue = reservation.depositPaymentBreakdown[walletType]; // Restar el depósito de las billeteras
                   capitalUpdates[walletType] = (capital[walletType] || 0) - paymentValue;
                 }
                 batch.update(capitalRef, capitalUpdates);
@@ -2093,11 +2517,21 @@ export function setupEventListeners() {
 
       clearTimeout(dolarOffsetTimer);
       dolarOffsetTimer = setTimeout(() => {
-        console.log(`Guardando nuevo ajuste de dólar en Firebase: ${newOffset}`);
         setData('profile', 'main', { dolarOffset: newOffset }, true);
         logCapitalState(`Ajuste manual de dólar: ${newOffset >= 0 ? '+' : ''}${newOffset}`);
       }, 1000);
       return;
+    }
+
+    // Manejo de datos del ítem custom en el formulario de reserva
+    if (target.closest('#custom-item-form-container')) {
+      const itemDetails = { ...appState.reservationForm.itemDetails };
+      if (target.id === 'custom-item-model') itemDetails.model = target.value;
+      if (target.id === 'custom-item-category') itemDetails.category = target.value;
+      if (target.id === 'custom-item-price')
+        itemDetails.suggestedSalePrice = parseFloat(target.value) || 0;
+
+      setState({ reservationForm: { ...appState.reservationForm, itemDetails: itemDetails } });
     }
 
     if (target.id === 'product-search-reg') {
@@ -2206,13 +2640,37 @@ export function setupEventListeners() {
       'stock-search-input-sale': () => setState({ sale: { stockSearchTerm: target.value } }),
       'stock-search-input': () => setState({ stockSearchTerm: target.value }),
       'client-search-input': () => setState({ clientSearchTerm: target.value }),
-      'sales-search-input': () => setState({ salesSearchTerm: target.value, ui: { pages: { ...appState.ui.pages, sales: 1 } } }),
-      'expenses-search-input': () => setState({ expensesSearchTerm: target.value, ui: { pages: { ...appState.ui.pages, dailyExpenses: 1 } } }),
-      'notes-search-input': () => setState({ notesSearchTerm: target.value, ui: { pages: { ...appState.ui.pages, notes: 1 } } }),
+      'sales-search-input': () =>
+        setState({
+          salesSearchTerm: target.value,
+          ui: { pages: { ...appState.ui.pages, sales: 1 } },
+        }),
+      'expenses-search-input': () =>
+        setState({
+          expensesSearchTerm: target.value,
+          ui: { pages: { ...appState.ui.pages, dailyExpenses: 1 } },
+        }),
+      'notes-search-input': () =>
+        setState({
+          notesSearchTerm: target.value,
+          ui: { pages: { ...appState.ui.pages, notes: 1 } },
+        }),
       'public-providers-search-input': () => setState({ providersSearchTerm: target.value }),
-      'user-providers-search-input': () => setState({ userProvidersSearchTerm: target.value, ui: { pages: { ...appState.ui.pages, userProviders: 1 } } }),
-      'salespeople-search-input': () => setState({ salespeopleSearchTerm: target.value, ui: { pages: { ...appState.ui.pages, salespeople: 1 } } }),
-      'reservations-search-input': () => setState({ reservationsSearchTerm: target.value, ui: { pages: { ...appState.ui.pages, reservations: 1 } } }),
+      'user-providers-search-input': () =>
+        setState({
+          userProvidersSearchTerm: target.value,
+          ui: { pages: { ...appState.ui.pages, userProviders: 1 } },
+        }),
+      'salespeople-search-input': () =>
+        setState({
+          salespeopleSearchTerm: target.value,
+          ui: { pages: { ...appState.ui.pages, salespeople: 1 } },
+        }),
+      'reservations-search-input': () =>
+        setState({
+          reservationsSearchTerm: target.value,
+          ui: { pages: { ...appState.ui.pages, reservations: 1 } },
+        }),
     };
     if (actionMap[target.id]) actionMap[target.id]();
   });
@@ -2220,29 +2678,47 @@ export function setupEventListeners() {
   document.body.addEventListener('change', (e) => {
     const target = e.target;
 
+    // Lógica para actualizar el estado del ítem custom en el modal de reserva
+    if (target.id === 'custom-item-category') {
+      const itemDetails = { ...appState.reservationForm.itemDetails, category: target.value };
+      setState({ reservationForm: { ...appState.reservationForm, itemDetails: itemDetails } });
+      openReservationModal(appState); // Forzar re-render si hay lógica dependiente (aunque no se necesita aquí)
+      return;
+    }
+
     if (target.id === 'analysis-area-selector') {
-        const newArea = target.value;
-        setState({ 
-            ui: { 
-                analysis: { 
-                    ...appState.ui.analysis, 
-                    analysisArea: newArea,
-                    analysisGroupby: null, 
-                    analysisMetric: null, 
-                } 
-            } 
-        });
-        return;
+      const newArea = target.value;
+      setState({
+        ui: {
+          analysis: {
+            ...appState.ui.analysis,
+            analysisArea: newArea,
+            analysisGroupby: null,
+            analysisMetric: null,
+          },
+        },
+      });
+      return;
+    }
+
+    if (target.id === 'stock-sort-selector') {
+      setState({ stockSort: target.value });
+      return;
+    }
+
+    if (target.id === 'stock-provider-filter-selector') {
+      setState({ stockProviderFilter: target.value });
+      return;
     }
 
     if (target.id === 'analysis-groupby-selector') {
-        setState({ ui: { analysis: { ...appState.ui.analysis, analysisGroupby: target.value } } });
-        return;
+      setState({ ui: { analysis: { ...appState.ui.analysis, analysisGroupby: target.value } } });
+      return;
     }
 
     if (target.id === 'analysis-metric-selector') {
-        setState({ ui: { analysis: { ...appState.ui.analysis, analysisMetric: target.value } } });
-        return;
+      setState({ ui: { analysis: { ...appState.ui.analysis, analysisMetric: target.value } } });
+      return;
     }
 
     if (target.id === 'salesperson-selector') {
@@ -2253,8 +2729,8 @@ export function setupEventListeners() {
     }
 
     if (target.closest('#trade-in-details')) {
-        renderTradeInAttributes();
-        return;
+      renderTradeInAttributes();
+      return;
     }
 
     if (target.id === 'reservation-has-deposit') {
@@ -2301,7 +2777,7 @@ export function setupEventListeners() {
       }
       return;
     }
-    
+
     if (target.id === 'stock-category-modal' || target.id === 'edit-stock-category') {
       const allCategories = [...(appState.categories || []), ...DEFAULT_CATEGORIES];
       const selectedCategory = allCategories.find((c) => c.name === target.value);
@@ -2323,9 +2799,14 @@ export function setupEventListeners() {
 
     if (
       target.matches(
-        '.payment-input, #trade-in-value, #sale-discount-input, .sale-item-price, #sale-costs-input, #commission-amount'
+        '.payment-input, #trade-in-value, #sale-discount-input, .sale-item-price, #sale-costs-input, #commission-amount, #finance-fee-percent'
       )
     ) {
+      // Manejar la actualización del estado de la comisión financiera
+      if (target.id === 'finance-fee-percent') {
+        setState({ sale: { financeFeePercent: parseFloat(target.value) || 0 } });
+      }
+
       if (target.id === 'sale-discount-input')
         setState({ sale: { discount: parseFloat(target.value) || 0 } });
       if (target.id === 'sale-costs-input')
@@ -2353,9 +2834,9 @@ export function setupEventListeners() {
       document.getElementById('save-category-name-btn')?.click();
     }
     if (e.target.matches('.add-option-input') && e.key === 'Enter') {
-        e.preventDefault();
-        const button = e.target.nextElementSibling;
-        if (button) button.click();
+      e.preventDefault();
+      const button = e.target.nextElementSibling;
+      if (button) button.click();
     }
   });
 }

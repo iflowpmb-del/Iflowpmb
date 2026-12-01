@@ -3,8 +3,6 @@ import { showModal } from './modales.js';
 
 /**
  * Formatea un timestamp de Firebase a un formato de "hace X tiempo".
- * @param {object} timestamp El objeto Timestamp de Firebase.
- * @returns {string|null} La cadena de tiempo relativo o null si es inválido.
  */
 function formatTimeAgo(timestamp) {
   if (!timestamp || !timestamp.toDate) {
@@ -28,10 +26,10 @@ function formatTimeAgo(timestamp) {
 
 /**
  * Renderiza la sección de proveedores públicos recomendados.
- * @param {object} state El estado actual de la aplicación.
  */
 export function renderPublicProvidersSection(state) {
-  if (!state.providers) return;
+  // Aunque no haya providers en la BD, permitimos renderizar para mostrar los manuales
+  const dbProviders = state.providers || [];
 
   const container = document.getElementById('public-providers-list-container');
   const noProvidersMessage = document.getElementById('no-public-providers-message');
@@ -43,14 +41,46 @@ export function renderPublicProvidersSection(state) {
     searchInput.value = state.providersSearchTerm;
   }
 
+  // --- GESTIÓN MANUAL DE PROVEEDORES ---
+  
+  // 1. Filtramos para eliminar "Flashstore" (insensible a mayúsculas/minúsculas)
+  let displayProviders = dbProviders.filter(p => 
+      !p.name.toLowerCase().includes('flashstore')
+  );
+
+  // 2. Definimos el nuevo proveedor GOATECH.IMPORTS
+  const goatechProvider = {
+      id: 'manual-goatech', 
+      name: 'GOATECH.IMPORTS',
+      instagram: 'goatech.imports',
+      // Link directo al perfil
+      instagramUrl: 'https://www.instagram.com/goatech.imports?igsh=Y3M5NXJtOWd2Nm5s', 
+      whatsapp: '+54 9 11 2330-9472',
+      // Link específico de mensaje solicitado
+      customWhatsAppLink: 'https://wa.me/message/SXZY5XBS6JUXO1', 
+      tagline: 'Proveedor Verificado',
+      isVerified: true,
+      lastUpdatedAt: null, 
+      // Logo generado dinámicamente con las iniciales para evitar error 404 de imagen local
+      logoUrl: 'https://ui-avatars.com/api/?name=Goatech+Imports&background=0D8ABC&color=fff&size=128',
+      priceList: [] 
+  };
+
+  // 3. Lo agregamos al principio de la lista si no existe ya (evitar duplicados si la BD se actualiza)
+  const exists = displayProviders.some(p => p.name === goatechProvider.name);
+  if (!exists) {
+      displayProviders.unshift(goatechProvider);
+  }
+  // -----------------------------------------------------
+
   const searchTerm = (state.providersSearchTerm || '').toLowerCase();
-  const filteredProviders = state.providers.filter(
+  const filteredProviders = displayProviders.filter(
     (p) =>
       p.name.toLowerCase().includes(searchTerm) ||
       (p.tagline && p.tagline.toLowerCase().includes(searchTerm))
   );
 
-  noProvidersMessage.classList.toggle('hidden', state.providers.length > 0);
+  noProvidersMessage.classList.toggle('hidden', displayProviders.length > 0);
   container.innerHTML = '';
 
   if (filteredProviders.length === 0) {
@@ -66,8 +96,15 @@ export function renderPublicProvidersSection(state) {
     const providerCard = document.createElement('div');
     providerCard.className = 'card flex flex-col';
 
-    const whatsappLink = `https://wa.me/${provider.whatsapp.replace(/\D/g, '')}`;
-    const instagramLink = `https://instagram.com/${provider.instagram.replace('@', '')}`;
+    // Lógica mejorada para el link de WhatsApp
+    const whatsappLink = provider.customWhatsAppLink 
+        ? provider.customWhatsAppLink 
+        : `https://wa.me/${provider.whatsapp.replace(/\D/g, '')}`;
+
+    // Lógica para el link de Instagram
+    const instagramLink = provider.instagramUrl
+        ? provider.instagramUrl
+        : `https://instagram.com/${provider.instagram.replace('@', '')}`;
 
     const verifiedBadge = provider.isVerified
       ? `<i class="fas fa-check-circle text-blue-500 ml-2" title="Proveedor Verificado"></i>`
@@ -119,57 +156,65 @@ export function renderPublicProvidersSection(state) {
         )
         .join('');
     } else {
-      priceListHtml = '<p class="text-center text-gray-400 py-4">No hay productos en la lista.</p>';
+      // Mensaje amigable si no hay lista de precios cargada
+      priceListHtml = '<div class="flex flex-col items-center justify-center py-8 text-gray-400 bg-gray-50 rounded-b-xl border-t"><i class="fas fa-clipboard-list fa-2x mb-2 opacity-50"></i><p>Consulta precios por WhatsApp</p></div>';
     }
+
+    // Placeholder robusto para el logo si no tiene uno definido
+    const logoSrc = '../../images/logo.jpg' || `https://ui-avatars.com/api/?name=${encodeURIComponent(provider.name)}&background=random&color=fff&size=128`;
 
     providerCard.innerHTML = `
             <div class="p-6">
                 <div class="flex items-start mb-4">
-                    <img src="${
-                      provider.logoUrl || 'https://placehold.co/64x64/e2e8f0/64748b?text=Logo'
-                    }" alt="Logo de ${escapeHTML(
-      provider.name
-    )}" class="w-16 h-16 rounded-full mr-4 border">
+                    <img src="${logoSrc}" alt="Logo de ${escapeHTML(provider.name)}" class="w-16 h-16 rounded-full mr-4 border object-cover bg-white shadow-sm">
                     <div class="flex-1">
                         <div class="flex items-center">
-                            <h3 class="text-2xl font-bold text-gray-800">${escapeHTML(
+                            <h3 class="text-2xl font-bold text-gray-800 leading-tight">${escapeHTML(
                               provider.name
                             )}</h3>
                             ${verifiedBadge}
                         </div>
-                        <p class="text-gray-500">${escapeHTML(provider.tagline || '')}</p>
+                        <p class="text-gray-500 text-sm mt-1">${escapeHTML(provider.tagline || 'Distribuidor')}</p>
                     </div>
                 </div>
-                <div class="flex justify-center gap-4 my-4">
-                    <a href="${whatsappLink}" target="_blank" class="btn-primary flex-1 text-center py-2 px-4 flex items-center justify-center gap-2"><i class="fab fa-whatsapp"></i> WhatsApp</a>
-                    <a href="${instagramLink}" target="_blank" class="btn-secondary flex-1 text-center py-2 px-4 flex items-center justify-center gap-2">
-                        <i class="fab fa-instagram"></i>
-                        <span>@${escapeHTML(provider.instagram)}</span>
+                
+                <div class="grid grid-cols-2 gap-3 my-4">
+                    <a href="${whatsappLink}" target="_blank" class="btn-primary text-center py-2.5 px-4 flex items-center justify-center gap-2 rounded-lg hover:scale-[1.02] transition-transform shadow-md">
+                        <i class="fab fa-whatsapp text-xl"></i> 
+                        <span class="font-medium">WhatsApp</span>
+                    </a>
+                    <a href="${instagramLink}" target="_blank" class="btn-secondary text-center py-2.5 px-4 flex items-center justify-center gap-2 rounded-lg hover:scale-[1.02] transition-transform bg-gray-100 hover:bg-gray-200 text-gray-800 shadow-sm border">
+                        <i class="fab fa-instagram text-xl text-pink-600"></i>
+                        <span class="font-medium">Instagram</span>
                     </a>
                 </div>
             </div>
-            <div class="flex-grow p-6 border-t bg-gray-50 rounded-b-xl">
-                <div class="flex flex-col sm:flex-row justify-between items-center mb-3 gap-4">
-                    <div class="flex items-center">
-                        <h4 class="font-semibold text-lg">Lista de Precios</h4>
-                        ${
-                          lastUpdated
-                            ? `<span class="text-xs text-gray-400 ml-2" title="${provider.lastUpdatedAt
-                                ?.toDate()
-                                .toLocaleString()}">Actualizado ${lastUpdated}</span>`
-                            : ''
-                        }
-                    </div>
-                    <div class="relative w-full sm:w-auto">
-                        <input type="text" class="form-input w-full sm:w-48 p-2 pl-8 text-sm provider-price-list-search" placeholder="Buscar en lista..." data-provider-id="${
-                          provider.id
-                        }">
-                        <i class="fas fa-search absolute left-2.5 top-1/2 -translate-y-1/2 text-gray-400 text-xs"></i>
+            
+            <div class="flex-grow border-t bg-white rounded-b-xl flex flex-col">
+                ${ priceList.length > 0 ? `
+                <div class="p-4 pb-0">
+                    <div class="flex flex-col sm:flex-row justify-between items-center mb-3 gap-2">
+                        <div class="flex items-center">
+                            <h4 class="font-semibold text-gray-700">Lista de Precios</h4>
+                            ${
+                              lastUpdated
+                                ? `<span class="text-xs text-gray-400 ml-2" title="${provider.lastUpdatedAt
+                                    ?.toDate()
+                                    .toLocaleString()}">Act. ${lastUpdated}</span>`
+                                : ''
+                            }
+                        </div>
+                        <div class="relative w-full sm:w-auto">
+                            <input type="text" class="form-input w-full sm:w-40 p-1.5 pl-7 text-xs provider-price-list-search bg-gray-50" placeholder="Filtrar..." data-provider-id="${
+                              provider.id
+                            }">
+                            <i class="fas fa-search absolute left-2.5 top-1/2 -translate-y-1/2 text-gray-400 text-xs"></i>
+                        </div>
                     </div>
                 </div>
-                <div class="overflow-y-auto max-h-80 pr-2 price-list-container">
+                <div class="overflow-y-auto max-h-64 px-4 pb-4 price-list-container custom-scrollbar">
                     ${priceListHtml}
-                </div>
+                </div>` : priceListHtml }
             </div>
         `;
     container.appendChild(providerCard);
@@ -178,7 +223,6 @@ export function renderPublicProvidersSection(state) {
 
 /**
  * Renderiza la sección de los proveedores personales del usuario.
- * @param {object} state El estado actual de la aplicación.
  */
 export function renderUserProvidersSection(state) {
   if (!state.userProviders) return;
@@ -213,23 +257,30 @@ export function renderUserProvidersSection(state) {
   container.innerHTML = filteredProviders
     .map(
       (provider) => `
-        <div class="card p-4 flex flex-col justify-between">
+        <div class="card p-4 flex flex-col justify-between hover:shadow-md transition-shadow">
             <div>
-                <p class="font-bold text-lg">${escapeHTML(provider.name)}</p>
-                <p class="text-sm text-gray-500">${escapeHTML(
-                  provider.contact || 'Sin contacto'
-                )}</p>
-                <p class="text-xs text-gray-400 mt-2">${escapeHTML(
-                  provider.notes || 'Sin notas'
+                <div class="flex justify-between items-start">
+                    <div class="w-12 h-12 rounded-full bg-gray-100 flex items-center justify-center text-gray-400 text-xl mr-3 flex-shrink-0">
+                        <i class="fas fa-user-tag"></i>
+                    </div>
+                    <div class="flex-1 min-w-0">
+                        <p class="font-bold text-lg truncate" title="${escapeHTML(provider.name)}">${escapeHTML(provider.name)}</p>
+                        <p class="text-sm text-gray-500 truncate">${escapeHTML(
+                          provider.contact || 'Sin contacto'
+                        )}</p>
+                    </div>
+                </div>
+                <p class="text-xs text-gray-500 mt-3 bg-gray-50 p-2 rounded border border-gray-100 line-clamp-3 min-h-[3rem]">${escapeHTML(
+                  provider.notes || 'Sin notas adicionales.'
                 )}</p>
             </div>
-            <div class="flex items-center justify-end mt-4">
-                <button class="edit-provider-btn text-gray-400 hover:text-blue-500" data-provider='${JSON.stringify(
+            <div class="flex items-center justify-end mt-4 pt-3 border-t gap-2">
+                <button class="edit-provider-btn text-gray-400 hover:text-blue-500 p-2 rounded hover:bg-blue-50 transition-colors" data-provider='${JSON.stringify(
                   provider
-                )}'><i class="fas fa-edit"></i></button>
-                <button class="delete-provider-btn ml-2 text-gray-400 hover:text-red-500" data-id="${
+                )}' title="Editar"><i class="fas fa-edit"></i></button>
+                <button class="delete-provider-btn text-gray-400 hover:text-red-500 p-2 rounded hover:bg-red-50 transition-colors" data-id="${
                   provider.id
-                }" data-name="${escapeHTML(provider.name)}"><i class="fas fa-trash"></i></button>
+                }" data-name="${escapeHTML(provider.name)}" title="Eliminar"><i class="fas fa-trash"></i></button>
             </div>
         </div>
     `
@@ -239,9 +290,6 @@ export function renderUserProvidersSection(state) {
 
 // --- Modales Específicos de Proveedores ---
 
-/**
- * Abre el modal para añadir un nuevo proveedor personal.
- */
 export function openAddProviderModal() {
   const content = `
         <form id="provider-form-modal" class="space-y-4">
@@ -256,10 +304,6 @@ export function openAddProviderModal() {
   showModal(content, 'Añadir Nuevo Proveedor', footer);
 }
 
-/**
- * Abre el modal para editar un proveedor personal existente.
- * @param {object} provider El objeto del proveedor a editar.
- */
 export function openEditProviderModal(provider) {
   const content = `
         <form id="edit-provider-form-modal" class="space-y-4" data-id="${provider.id}">

@@ -1,6 +1,6 @@
 {
   "hosting": {
-    "public": ".",
+    "public": "public",
     "ignore": [
       "firebase.json",
       "**/.*",
@@ -14,7 +14,7 @@
     ],
     "headers": [
       {
-        "source": "**/*.@(json|html|png|ico)",
+        "source": "**/*.@(json|html|png|ico|js|css)",
         "headers": [
           {
             "key": "Cache-Control",

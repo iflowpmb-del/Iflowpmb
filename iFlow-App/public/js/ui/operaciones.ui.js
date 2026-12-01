@@ -8,34 +8,22 @@ import { showModal } from './modales.js';
  */
 export function renderOperationsSections(state) {
   renderExpensesSection(state);
-  // =================================================================================
-  // INICIO DE MODIFICACIÓN: Se llama a las dos funciones de renderizado de deudas
-  // =================================================================================
   renderDebtsList(state);
   renderDebtsHistory(state);
-  // =================================================================================
-  // FIN DE MODIFICACIÓN
-  // =================================================================================
   renderNotesSection(state);
   renderCollapsibleSections(state);
 }
 
 /**
- * Renderiza la lista de deudas con proveedores en la sub-pestaña "Deudas".
- * @param {object} state El estado actual de la aplicación.
+ * Renderiza la lista de deudas con proveedores (PENDIENTES) con historial de pagos.
  */
 function renderDebtsList(state) {
   const container = document.getElementById('debts-list-consultas');
   const noMessage = document.getElementById('no-provider-debts-message');
+
   if (!container || !noMessage || !state.debts || !state.providerDebtPayments) return;
 
-  // =================================================================================
-  // INICIO DE MODIFICACIÓN: Filtra solo las deudas pendientes
-  // =================================================================================
-  const pendingDebts = state.debts.filter(debt => debt.status !== 'saldada');
-  // =================================================================================
-  // FIN DE MODIFICACIÓN
-  // =================================================================================
+  const pendingDebts = state.debts.filter((debt) => debt.status !== 'saldada');
 
   noMessage.classList.toggle('hidden', pendingDebts.length > 0);
   if (pendingDebts.length === 0) {
@@ -43,6 +31,7 @@ function renderDebtsList(state) {
     return;
   }
 
+  // Agrupar pagos por deuda
   const paymentsByDebtId = state.providerDebtPayments.reduce((acc, payment) => {
     if (!acc[payment.parentId]) {
       acc[payment.parentId] = [];
@@ -54,19 +43,31 @@ function renderDebtsList(state) {
   container.innerHTML = pendingDebts
     .map((debt) => {
       const payments = paymentsByDebtId[debt.id] || [];
+
+      // HTML del historial desplegable
       const paymentHistoryHtml =
         payments.length > 0
           ? `
-            <div class="payment-history-details hidden mt-3 pt-3 border-t">
-                <h5 class="text-sm font-semibold mb-2 text-gray-600">Historial de Pagos</h5>
+            <div class="payment-history-details hidden mt-3 pt-3 border-t bg-gray-50 -mx-4 px-4 pb-2">
+                <h5 class="text-xs font-bold uppercase text-gray-500 mb-2">Historial de Pagos Realizados</h5>
                 <div class="space-y-2">
                     ${payments
+                      .sort(
+                        (a, b) => (b.createdAt?.toMillis() || 0) - (a.createdAt?.toMillis() || 0)
+                      )
                       .map(
                         (p) => `
-                        <div class="bg-gray-100 p-2 rounded-md text-xs">
-                            <div class="flex justify-between">
-                                <span class="font-medium">${formatCurrency(p.amountUSD, 'USD')}</span>
+                        <div class="bg-white border p-2 rounded-md text-xs flex justify-between items-center">
+                            <div>
+                                <span class="font-semibold text-red-600">- ${formatCurrency(
+                                  p.amountUSD,
+                                  'USD'
+                                )}</span>
+                                <span class="text-gray-400 mx-1">|</span>
                                 <span class="text-gray-500">${formatDateTime(p.createdAt)}</span>
+                            </div>
+                            <div class="text-gray-400 italic">
+                                ${Object.keys(p.breakdown || {}).join(', ')}
                             </div>
                         </div>
                     `
@@ -77,40 +78,54 @@ function renderDebtsList(state) {
         `
           : '';
 
+      const buttonText =
+        payments.length > 0 ? `Ver Pagos (${payments.length})` : 'Sin Pagos Parciales';
+
       return `
-            <div class="debt-card-container card p-4">
+            <div class="debt-card-container card p-4 border-l-4 border-l-red-500 shadow-sm">
                 <div class="flex justify-between items-start">
                     <div>
-                        <p class="font-bold text-lg">${escapeHTML(debt.debtorName)}</p>
+                        <p class="font-bold text-lg text-gray-800">${escapeHTML(
+                          debt.debtorName
+                        )}</p>
                         <p class="text-sm text-gray-500">${escapeHTML(debt.description)}</p>
+                        <p class="text-xs text-gray-400 mt-1">Creada: ${formatDate(
+                          debt.createdAt
+                        )}</p>
                     </div>
                     <div class="text-right">
+                        <p class="text-xs text-red-500 font-bold uppercase tracking-wide">Pendiente</p>
                         <p class="font-bold text-2xl text-red-600">${formatCurrency(
                           debt.amount,
                           'USD'
                         )}</p>
-                        <p class="text-xs text-gray-400">Pendiente</p>
                     </div>
                 </div>
+                
                 <div class="mt-4 pt-4 border-t flex justify-between items-center">
-                    <button class="toggle-payment-history text-sm text-blue-600 hover:underline" ${
-                      payments.length === 0 ? 'disabled' : ''
+                    <button class="toggle-payment-history text-sm text-blue-600 hover:text-blue-800 font-medium flex items-center gap-1" ${
+                      payments.length === 0 ? 'disabled style="opacity:0.5; cursor:default;"' : ''
                     }>
-                        ${payments.length > 0 ? `Ver Historial (${payments.length})` : 'Sin Pagos'}
-                        <i class="fas fa-chevron-down ml-1 text-xs"></i>
+                        ${buttonText}
+                        ${
+                          payments.length > 0
+                            ? '<i class="fas fa-chevron-down text-xs transition-transform"></i>'
+                            : ''
+                        }
                     </button>
-                    <div class="flex items-center gap-2">
+                    <div class="flex gap-2">
                         <button class="edit-debt-btn text-gray-400 hover:text-blue-500 p-2" data-debt='${JSON.stringify(
                           debt
                         )}'><i class="fas fa-edit"></i></button>
                         <button class="delete-debt-btn text-gray-400 hover:text-red-500 p-2" data-id="${
                           debt.id
                         }"><i class="fas fa-trash"></i></button>
-                        <button class="settle-our-debt-btn btn-primary py-1 px-3 text-sm" data-debt-id="${
+                        <button class="settle-our-debt-btn btn-primary py-1.5 px-4 text-sm shadow-sm" data-debt-id="${
                           debt.id
                         }">Pagar</button>
                     </div>
                 </div>
+                
                 ${paymentHistoryHtml}
             </div>
         `;
@@ -118,89 +133,124 @@ function renderDebtsList(state) {
     .join('');
 }
 
-// =================================================================================
-// INICIO DE MODIFICACIÓN: Nueva función para renderizar el historial de deudas
-// =================================================================================
 /**
  * Renderiza el historial de deudas saldadas con proveedores.
- * @param {object} state El estado actual de la aplicación.
  */
 function renderDebtsHistory(state) {
-    const container = document.getElementById('provider-debts-history-container');
-    const noMessage = document.getElementById('no-provider-debts-history-message');
-    if (!container || !noMessage || !state.debts) return;
+  const container = document.getElementById('provider-debts-history-container');
+  const noMessage = document.getElementById('no-provider-debts-history-message');
 
-    const settledDebts = state.debts.filter(debt => debt.status === 'saldada');
+  if (!container || !noMessage || !state.debts || !state.providerDebtPayments) return;
 
-    noMessage.classList.toggle('hidden', settledDebts.length > 0);
-    if (settledDebts.length === 0) {
-        container.innerHTML = '';
-        return;
+  const settledDebts = state.debts.filter((debt) => debt.status === 'saldada');
+
+  noMessage.classList.toggle('hidden', settledDebts.length > 0);
+  if (settledDebts.length === 0) {
+    container.innerHTML = '';
+    return;
+  }
+
+  // Agrupar pagos
+  const paymentsByDebtId = state.providerDebtPayments.reduce((acc, payment) => {
+    if (!acc[payment.parentId]) {
+      acc[payment.parentId] = [];
     }
+    acc[payment.parentId].push(payment);
+    return acc;
+  }, {});
 
-    container.innerHTML = settledDebts
-        .sort((a, b) => (b.settledAt?.toMillis() || 0) - (a.settledAt?.toMillis() || 0))
-        .map(debt => `
-            <div class="card p-4 bg-gray-50 opacity-80">
+  container.innerHTML = settledDebts
+    .sort((a, b) => (b.settledAt?.toMillis() || 0) - (a.settledAt?.toMillis() || 0))
+    .map((debt) => {
+      const payments = paymentsByDebtId[debt.id] || [];
+
+      const paymentHistoryHtml =
+        payments.length > 0
+          ? `
+                <div class="payment-history-details hidden mt-3 pt-3 border-t bg-white p-2 rounded border">
+                    <h5 class="text-xs font-bold uppercase text-gray-500 mb-2">Detalle de Pagos (Saldado)</h5>
+                    <div class="space-y-1">
+                        ${payments
+                          .sort(
+                            (a, b) =>
+                              (b.createdAt?.toMillis() || 0) - (a.createdAt?.toMillis() || 0)
+                          )
+                          .map(
+                            (p) => `
+                            <div class="flex justify-between items-center text-xs text-gray-600 border-b border-gray-100 pb-1 last:border-0">
+                                <span>${formatDateTime(p.createdAt)}</span>
+                                <span class="font-mono font-bold text-red-600">- ${formatCurrency(
+                                  p.amountUSD,
+                                  'USD'
+                                )}</span>
+                            </div>
+                        `
+                          )
+                          .join('')}
+                    </div>
+                </div>
+              `
+          : '<div class="hidden"></div>';
+
+      return `
+            <div class="debt-card-container card p-4 bg-gray-50 opacity-90 border border-gray-200">
                 <div class="flex justify-between items-start">
                     <div>
-                        <p class="font-bold text-lg text-gray-700">${escapeHTML(debt.debtorName)}</p>
+                        <p class="font-bold text-lg text-gray-700">${escapeHTML(
+                          debt.debtorName
+                        )}</p>
                         <p class="text-sm text-gray-500">${escapeHTML(debt.description)}</p>
                     </div>
                     <div class="text-right">
-                        <p class="font-semibold text-lg text-green-600">Saldada</p>
+                        <p class="font-semibold text-lg text-green-600 flex items-center justify-end">
+                            <i class="fas fa-check-circle mr-1"></i> Saldada
+                        </p>
                         <p class="text-xs text-gray-400">
-                            ${debt.settledAt ? formatDate(debt.settledAt.toDate()) : 'Fecha no disponible'}
+                            ${
+                              debt.settledAt
+                                ? formatDate(debt.settledAt.toDate())
+                                : 'Fecha no disponible'
+                            }
                         </p>
                     </div>
                 </div>
+                
+                <div class="mt-3 pt-2 border-t">
+                    <button class="toggle-payment-history text-xs text-gray-500 hover:text-gray-700 flex items-center gap-1 w-full justify-center">
+                        Ver cómo se pagó <i class="fas fa-chevron-down transition-transform"></i>
+                    </button>
+                </div>
+                
+                ${paymentHistoryHtml}
             </div>
-        `).join('');
+        `;
+    })
+    .join('');
 }
-// =================================================================================
-// FIN DE MODIFICACIÓN
-// =================================================================================
 
-
-// ===============================================================
-// INICIO DE MODIFICACIÓN: Lógica de estado de gastos fijos mejorada
-// ===============================================================
-/**
- * Obtiene el estado de un gasto fijo (pagado, pendiente, vencido), considerando pagos parciales.
- * @param {object} expense El objeto del gasto fijo.
- * @param {Array} dailyExpenses La lista completa de gastos diarios (que incluye los pagos de gastos fijos).
- * @param {number} exchangeRate La tasa de cambio actual.
- * @returns {object} Un objeto con el texto, color y si es pagable.
- */
 function getFixedExpenseStatus(expense, dailyExpenses, exchangeRate) {
   const now = new Date();
   const todayUTC = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
   const currentYear = todayUTC.getUTCFullYear();
   const currentMonth = (todayUTC.getUTCMonth() + 1).toString().padStart(2, '0');
   const currentMonthID = `${currentYear}-${currentMonth}`;
-  
-  // Si está marcado como pagado en el documento principal, ya está.
+
   if (expense.lastPaidMonth === currentMonthID) {
     return { text: 'Pagado este mes', color: 'text-green-500', isPayable: false, remaining: 0 };
   }
 
-  // Calcular el total a pagar en USD
   const totalDueUSD = expense.currency === 'ARS' ? expense.amount / exchangeRate : expense.amount;
 
-  // Calcular el total pagado este mes para este gasto
-  const paymentsThisMonth = dailyExpenses.filter(p => 
-      p.fixedExpenseParentId === expense.id && 
-      p.date.startsWith(currentMonthID)
+  const paymentsThisMonth = dailyExpenses.filter(
+    (p) => p.fixedExpenseParentId === expense.id && p.date.startsWith(currentMonthID)
   );
   const totalPaidThisMonth = paymentsThisMonth.reduce((sum, p) => sum + p.amountUSD, 0);
   const remainingAmount = totalDueUSD - totalPaidThisMonth;
 
-  // Si el remanente es cero o menos, está pagado.
   if (remainingAmount < 0.01) {
-      return { text: 'Pagado este mes', color: 'text-green-500', isPayable: false, remaining: 0 };
+    return { text: 'Pagado este mes', color: 'text-green-500', isPayable: false, remaining: 0 };
   }
 
-  // Si aún queda por pagar, calcular si está vencido o pendiente.
   const paymentDay = expense.paymentDay || 1;
   const dueDateUTC = new Date(Date.UTC(currentYear, todayUTC.getUTCMonth(), paymentDay));
   const timeDiff = dueDateUTC.getTime() - todayUTC.getTime();
@@ -210,21 +260,13 @@ function getFixedExpenseStatus(expense, dailyExpenses, exchangeRate) {
   let color = 'text-yellow-600';
 
   if (daysDiff < 0) {
-      statusText += ` (Vencido hace ${Math.abs(daysDiff)} días)`;
-      color = 'text-red-500';
+    statusText += ` (Vencido hace ${Math.abs(daysDiff)} días)`;
+    color = 'text-red-500';
   }
 
   return { text: statusText, color: color, isPayable: true, remaining: remainingAmount };
 }
-// ===============================================================
-// FIN DE MODIFICACIÓN
-// ===============================================================
 
-
-/**
- * Renderiza la sección de gestión de gastos (fijos y diarios).
- * @param {object} state El estado actual de la aplicación.
- */
 function renderExpensesSection(state) {
   if (!state.fixedExpenses || !state.dailyExpenses) return;
   const { fixedExpenses, dailyExpenses, expensesSearchTerm, exchangeRate } = state;
@@ -236,24 +278,21 @@ function renderExpensesSection(state) {
   const fixedList = document.getElementById('fixed-expenses-list-consultas');
   if (fixedList) {
     if (fixedExpenses.length > 0) {
-      // ===============================================================
-      // INICIO DE MODIFICACIÓN: Renderizado de gastos fijos con nuevo estado
-      // ===============================================================
       fixedList.innerHTML = fixedExpenses
         .map((exp) => {
           const status = getFixedExpenseStatus(exp, dailyExpenses, exchangeRate);
-          
+
           let amountDisplay = '';
           if (exp.currency === 'ARS') {
-              const amountInUSD = exp.amount / exchangeRate;
-              amountDisplay = `
+            const amountInUSD = exp.amount / exchangeRate;
+            amountDisplay = `
                   <div>
                       <p class="font-semibold">${formatCurrency(exp.amount, 'ARS')}</p>
                       <p class="text-xs text-gray-500">~ ${formatCurrency(amountInUSD, 'USD')}</p>
                   </div>
               `;
           } else {
-              amountDisplay = `<p class="font-semibold">${formatCurrency(exp.amount, 'USD')}</p>`;
+            amountDisplay = `<p class="font-semibold">${formatCurrency(exp.amount, 'USD')}</p>`;
           }
 
           return `
@@ -280,9 +319,6 @@ function renderExpensesSection(state) {
           `;
         })
         .join('');
-      // ===============================================================
-      // FIN DE MODIFICACIÓN
-      // ===============================================================
     } else {
       fixedList.innerHTML = `<p class="text-gray-500 text-center py-4">No has añadido gastos fijos.</p>`;
     }
@@ -318,11 +354,6 @@ function renderExpensesSection(state) {
   }
 }
 
-/**
- * Renderiza un item individual en el historial de pagos.
- * @param {object} expense El objeto del gasto pagado.
- * @returns {string} El HTML del item del historial.
- */
 function renderPaymentHistoryItem(expense) {
   let walletHtml = '';
   if (expense.paidFrom) {
@@ -358,10 +389,6 @@ function renderPaymentHistoryItem(expense) {
     `;
 }
 
-/**
- * Renderiza la sección del block de notas.
- * @param {object} state El estado actual de la aplicación.
- */
 function renderNotesSection(state) {
   if (!state.notes) return;
 
@@ -425,10 +452,6 @@ function renderNotesSection(state) {
     .join('');
 }
 
-/**
- * Controla la visibilidad de las secciones colapsables.
- * @param {object} state El estado actual de la aplicación.
- */
 function renderCollapsibleSections(state) {
   if (!state.ui || !state.ui.collapsedSections) return;
 
@@ -451,10 +474,6 @@ function renderCollapsibleSections(state) {
 
 // --- Modales Específicos de Operaciones ---
 
-/**
- * Abre el modal para editar una deuda existente.
- * @param {object} debt El objeto de la deuda a editar.
- */
 export function openEditDebtModal(debt) {
   const content = `<form id="edit-debt-form" class="space-y-4" data-id="${
     debt.id
@@ -484,10 +503,6 @@ export function openEditDebtModal(debt) {
   showModal(content, `Editar Deuda`, footer);
 }
 
-/**
- * Abre el modal para editar un gasto fijo existente.
- * @param {object} expense El objeto del gasto fijo a editar.
- */
 export function openEditFixedExpenseModal(expense) {
   const content = `
         <form id="edit-fixed-expense-form" class="space-y-4" data-id="${expense.id}">
@@ -502,8 +517,12 @@ export function openEditFixedExpenseModal(expense) {
                           expense.amount
                         }" required>
                         <select id="edit-fixed-expense-currency" data-form-type="fixed-expense-edit" class="currency-select form-select p-2">
-                            <option value="USD" ${(!expense.currency || expense.currency === 'USD') ? 'selected' : ''}>USD</option>
-                            <option value="ARS" ${expense.currency === 'ARS' ? 'selected' : ''}>ARS</option>
+                            <option value="USD" ${
+                              !expense.currency || expense.currency === 'USD' ? 'selected' : ''
+                            }>USD</option>
+                            <option value="ARS" ${
+                              expense.currency === 'ARS' ? 'selected' : ''
+                            }>ARS</option>
                         </select>
                     </div>
                     <p id="fixed-expense-edit-conversion" class="text-xs text-gray-500 h-4 mt-1"></p>
@@ -520,18 +539,13 @@ export function openEditFixedExpenseModal(expense) {
   showModal(content, `Editar Gasto Fijo`, footer);
 }
 
-/**
- * Abre el modal para crear o editar una nota.
- * @param {object|null} note El objeto de la nota a editar, o null para una nueva.
- */
 export function openNoteModal(note = null) {
   const isEditing = note !== null;
   const title = isEditing ? 'Editar Nota' : 'Nueva Nota';
-
   const noteTitle = isEditing ? note.title : '';
   const noteContent = isEditing ? note.content : '';
-
   const noteId = isEditing ? note.id : '';
+
   const content = `
         <form id="note-form" class="space-y-4" data-id="${noteId}">
             <div>

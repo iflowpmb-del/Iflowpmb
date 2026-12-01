@@ -2,9 +2,7 @@ import { initializeApp } from 'https://www.gstatic.com/firebasejs/11.6.1/firebas
 import { getAuth } from 'https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js';
 import { getFirestore } from 'https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js';
 
-// ¡IMPORTANTE!
-// Estas credenciales deben ser las de tu proyecto en la consola de Firebase.
-const firebaseConfig = {
+export const firebaseConfig = {
   apiKey: 'AIzaSyBgwTgqaseQEFVLnpHdURN7XnVCTC1DAYc',
   authDomain: 'iflowapp-94b0b.firebaseapp.com',
   projectId: 'iflowapp-94b0b',
@@ -14,6 +12,6 @@ const firebaseConfig = {
   measurementId: 'G-TK91KK97M2',
 };
 
-const app = initializeApp(firebaseConfig);
+export const app = initializeApp(firebaseConfig);
 export const auth = getAuth(app);
 export const db = getFirestore(app);

@@ -1,5 +1,5 @@
 // Definimos el nombre y la versión de nuestro caché
-const CACHE_NAME = 'iflow-pro-cache-v1';
+const CACHE_NAME = 'iflow-pro-cache-v2';
 
 // Listamos los archivos y recursos que queremos cachear
 // IMPORTANTE: Añadimos index.html (landing) y app.html (la aplicación)
@@ -66,24 +66,18 @@ self.addEventListener('activate', (event) => {
 });
 
 
-// Evento 'fetch': se dispara cada vez que la aplicación solicita un recurso (una imagen, un script, una página, etc.)
+// Evento 'fetch': red primero (para siempre servir la última versión), caché como respaldo offline
 self.addEventListener('fetch', (event) => {
-    // Usamos una estrategia "Cache First" (Primero caché)
+    if (event.request.method !== 'GET') return;
     event.respondWith(
-        caches.match(event.request)
+        fetch(event.request)
             .then((response) => {
-                // Si encontramos una respuesta en el caché, la devolvemos
-                if (response) {
-                    // console.log(`[SW] Sirviendo desde caché: ${event.request.url}`);
-                    return response;
+                if (response && response.ok && new URL(event.request.url).origin === self.location.origin) {
+                    const copy = response.clone();
+                    caches.open(CACHE_NAME).then((cache) => cache.put(event.request, copy));
                 }
-                // Si no, vamos a la red a buscarlo
-                // console.log(`[SW] Buscando en la red: ${event.request.url}`);
-                return fetch(event.request);
+                return response;
             })
-            .catch(error => {
-                console.error(`[SW] Error en el fetch: ${error}`);
-                // Podríamos devolver una página de fallback offline aquí si quisiéramos
-            })
+            .catch(() => caches.match(event.request))
     );
 });
