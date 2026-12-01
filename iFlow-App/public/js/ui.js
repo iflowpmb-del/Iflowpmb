@@ -53,12 +53,6 @@ export function renderApp(state) {
 
   const permissions = profile?.permissions || {};
 
-  // === INICIO DE DEPURACIÓN ===
-  console.log('----------------------------------------------------');
-  console.log(`[DEBUG UI] Rol: ${role}, UID: ${user.uid}`);
-  console.log(`[DEBUG UI] Permisos Obtenidos:`, permissions);
-  console.log('----------------------------------------------------');
-  // ============================
 
   const hasPermissions = Object.keys(permissions).length > 0;
 
@@ -111,27 +105,14 @@ export function renderApp(state) {
         shouldShow = false;
       }
 
-      // === DEPURACIÓN DENTRO DEL BUCLE ===
-      console.log(`[DEBUG TAB] Pestaña: ${sectionKey}, Visible: ${shouldShow}`);
-      // ====================================
-
       // Aplicación de estilos de visibilidad (¡Usando !important para evitar conflictos CSS!)
       tab.style.setProperty('display', shouldShow ? 'inline-block' : 'none', 'important');
     });
   } else {
     // Estado intermedio sin permisos: No hacemos nada para no ocultar pestañas ya mostradas.
     // Esto es vital para evitar el "flashing" de pestañas vacías.
-    console.log(
-      '[DEBUG TAB] Permisos vacíos. Omitiendo actualización de visibilidad para estabilidad.'
-    );
   }
 
-  // === DEPURACIÓN ADICIONAL DEL DOM (ESTILO DE NAV) ===
-  console.log(
-    `[DEBUG DOM] Estilo final del contenedor de pestañas (nav.style.display): ${nav.style.display}`
-  );
-  console.log('----------------------------------------------------');
-  // ====================================================
 
   document.querySelectorAll('.admin-only-item').forEach((item) => {
     item.style.display = isAdmin ? 'block' : 'none';

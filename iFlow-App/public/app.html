@@ -12,6 +12,28 @@
     />
     <meta name="theme-color" content="#16a34a" />
 
+    <!-- Precarga de módulos en paralelo -->
+    <link rel="modulepreload" href="./js/main.js" />
+    <link rel="modulepreload" href="./js/auth.js" />
+    <link rel="modulepreload" href="./js/state.js" />
+    <link rel="modulepreload" href="./js/ui.js" />
+    <link rel="modulepreload" href="./js/events.js" />
+    <link rel="modulepreload" href="./js/api.js" />
+    <link rel="modulepreload" href="./js/subscription.js" />
+    <link rel="modulepreload" href="./js/firebase-config.js" />
+    <link rel="modulepreload" href="./js/ui/capital.ui.js" />
+    <link rel="modulepreload" href="./js/ui/clientes.ui.js" />
+    <link rel="modulepreload" href="./js/ui/empleados.ui.js" />
+    <link rel="modulepreload" href="./js/ui/inventario.ui.js" />
+    <link rel="modulepreload" href="./js/ui/modales.js" />
+    <link rel="modulepreload" href="./js/ui/operaciones.ui.js" />
+    <link rel="modulepreload" href="./js/ui/plancanje.ui.js" />
+    <link rel="modulepreload" href="./js/ui/proveedores.ui.js" />
+    <link rel="modulepreload" href="./js/ui/reportes.ui.js" />
+    <link rel="modulepreload" href="./js/ui/utils.js" />
+    <link rel="modulepreload" href="./js/ui/ventas.ui.js" />
+    <link rel="preconnect" href="https://www.gstatic.com" crossorigin />
+    <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin />
     <script src="https://cdn.tailwindcss.com"></script>
 
     <link rel="preconnect" href="https://fonts.googleapis.com" />
@@ -26,9 +48,9 @@
       href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.2/css/all.min.css"
     />
 
-    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
-    <script src="https://cdn.jsdelivr.net/npm/chartjs-adapter-date-fns/dist/chartjs-adapter-date-fns.bundle.min.js"></script>
-    <script src="https://cdn.jsdelivr.net/npm/sortablejs@latest/Sortable.min.js"></script>
+    <script defer src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+    <script defer src="https://cdn.jsdelivr.net/npm/chartjs-adapter-date-fns/dist/chartjs-adapter-date-fns.bundle.min.js"></script>
+    <script defer src="https://cdn.jsdelivr.net/npm/sortablejs@1.15.2/Sortable.min.js"></script>
 
     <style>
       /* --- CONFIGURACIÓN BASE & VARIABLES --- */

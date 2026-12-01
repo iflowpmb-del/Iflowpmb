@@ -157,64 +157,6 @@ export function loadAllData(userId) {
     userProviders: { type: 'collection', path: `users/${userId}/userProviders` },
   };
 
-  for (const [key, config] of Object.entries(collectionsToLoad)) {
-    // Lógica especial para categories
-    if (key === 'categories') {
-      const categoriesCollectionRef = collection(db, `users/${userId}/categories`);
-      const categoriesUnsubscribe = onSnapshot(
-        query(categoriesCollectionRef),
-        async (snapshot) => {
-          if (snapshot.empty && initialLoadFlags.categories) {
-            // ... (Lógica para cargar categorías por defecto en un batch)
-          } else {
-            let data = snapshot.docs.map((doc) => ({ id: doc.id, ...doc.data() }));
-
-            // Lógica para migración de 'other' a 'universal'
-            const oldCategoryIndex = data.findIndex((cat) => cat.id === 'other');
-            if (oldCategoryIndex > -1) {
-              // ... (Lógica de migración con batch)
-            } else {
-              setState({ categories: data });
-            }
-          }
-          onInitialLoad('categories');
-        },
-        (error) => {
-          onInitialLoad('categories', error);
-          setState({ categories: [] });
-        }
-      );
-      addFirebaseListener(categoriesUnsubscribe);
-      continue;
-    }
-
-    // Lógica estándar para colecciones y documentos (incluye planCanje, stock, clients, etc.)
-    let queryRef =
-      config.type === 'doc' ? doc(db, config.path) : query(collection(db, config.path));
-
-    const unsubscribe = onSnapshot(
-      queryRef,
-      (snapshot) => {
-        let data;
-        if (config.type === 'doc') {
-          data = snapshot.exists() ? { ...config.default, ...snapshot.data() } : config.default;
-        } else {
-          data = snapshot.docs.map((doc) => ({ id: doc.id, ...doc.data() }));
-          if (config.sorter) data.sort(config.sorter);
-        }
-
-        // Si la clave es 'planCanje', los datos se asignan aquí
-        setState({ [key]: data });
-        onInitialLoad(key);
-      },
-      (error) => {
-        onInitialLoad(key, error);
-        if (config.type !== 'doc') setState({ [key]: [] });
-      }
-    );
-    addFirebaseListener(unsubscribe);
-  }
-
   let initialLoadsPending = Object.keys(collectionsToLoad).length + 2; // +2 for sales and debts
   let initialLoadFlags = {
     ...Object.keys(collectionsToLoad).reduce((acc, key) => ({ ...acc, [key]: true }), {}),
@@ -230,7 +172,8 @@ export function loadAllData(userId) {
 
     if (collectionName === 'profile') {
       profileLoaded = true;
-      await fetchAndSetDolarData();
+      // Se espera la cotización, pero máximo 2,5 s: si tarda más, la app arranca y se actualiza al llegar.
+      await Promise.race([fetchAndSetDolarData(), new Promise((resolve) => setTimeout(resolve, 2500))]);
     }
 
     if (initialLoadFlags[collectionName]) {
@@ -246,6 +189,7 @@ export function loadAllData(userId) {
 
   const salesQuery = query(collection(db, `users/${userId}/sales`));
   let allClientPayments = {};
+  const salePaymentListeners = {};
   const salesUnsubscribe = onSnapshot(
     salesQuery,
     (salesSnapshot) => {
@@ -257,7 +201,19 @@ export function loadAllData(userId) {
         setState({ clientDebtPayments: [] });
       }
 
+      const currentSaleIds = new Set(salesSnapshot.docs.map((d) => d.id));
+      // Ventas que ya no existen: se cierra su listener y se descartan sus pagos.
+      Object.keys(salePaymentListeners).forEach((saleId) => {
+        if (!currentSaleIds.has(saleId)) {
+          salePaymentListeners[saleId]();
+          delete salePaymentListeners[saleId];
+          delete allClientPayments[saleId];
+          setState({ clientDebtPayments: Object.values(allClientPayments).flat() });
+        }
+      });
+
       salesSnapshot.docs.forEach((saleDoc) => {
+        if (salePaymentListeners[saleDoc.id]) return; // ya está escuchando sus pagos
         const paymentsQuery = query(collection(db, saleDoc.ref.path, 'payments'));
         const paymentsUnsubscribe = onSnapshot(paymentsQuery, (paymentsSnapshot) => {
           allClientPayments[saleDoc.id] = paymentsSnapshot.docs.map((doc) => ({
@@ -268,6 +224,7 @@ export function loadAllData(userId) {
           const flattenedPayments = Object.values(allClientPayments).flat();
           setState({ clientDebtPayments: flattenedPayments });
         });
+        salePaymentListeners[saleDoc.id] = paymentsUnsubscribe;
         addFirebaseListener(paymentsUnsubscribe);
       });
       onInitialLoad('sales');
@@ -281,6 +238,7 @@ export function loadAllData(userId) {
 
   const debtsQuery = query(collection(db, `users/${userId}/debts`));
   let allProviderPayments = {};
+  const debtPaymentListeners = {};
   const debtsUnsubscribe = onSnapshot(
     debtsQuery,
     (debtsSnapshot) => {
@@ -291,7 +249,18 @@ export function loadAllData(userId) {
         setState({ providerDebtPayments: [] });
       }
 
+      const currentDebtIds = new Set(debtsSnapshot.docs.map((d) => d.id));
+      Object.keys(debtPaymentListeners).forEach((debtId) => {
+        if (!currentDebtIds.has(debtId)) {
+          debtPaymentListeners[debtId]();
+          delete debtPaymentListeners[debtId];
+          delete allProviderPayments[debtId];
+          setState({ providerDebtPayments: Object.values(allProviderPayments).flat() });
+        }
+      });
+
       debtsSnapshot.docs.forEach((debtDoc) => {
+        if (debtPaymentListeners[debtDoc.id]) return; // ya está escuchando sus pagos
         const paymentsQuery = query(collection(db, debtDoc.ref.path, 'payments'));
         const paymentsUnsubscribe = onSnapshot(paymentsQuery, (paymentsSnapshot) => {
           allProviderPayments[debtDoc.id] = paymentsSnapshot.docs.map((doc) => ({
@@ -302,6 +271,7 @@ export function loadAllData(userId) {
           const flattenedPayments = Object.values(allProviderPayments).flat();
           setState({ providerDebtPayments: flattenedPayments });
         });
+        debtPaymentListeners[debtDoc.id] = paymentsUnsubscribe;
         addFirebaseListener(paymentsUnsubscribe);
       });
       onInitialLoad('debts');
