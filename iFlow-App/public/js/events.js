@@ -37,6 +37,7 @@ import { renderIntelligentAnalysisSection } from './ui/reportes.ui.js';
 import { openAddProviderModal, openEditProviderModal } from './ui/proveedores.ui.js';
 import { appState, setState, WALLET_CONFIG, DEFAULT_CATEGORIES } from './state.js';
 import { addData, deleteFromDb, updateData, setData, runBatch } from './api.js';
+import { startCheckout } from './subscription.js';
 import {
   handleLogin,
   handleRegistration,
@@ -421,22 +422,6 @@ async function handleAdjustCapital(form, reason) {
   } finally {
     setGlobalLoading(false, button);
   }
-}
-
-function handleStartSubscriptionFlow() {
-  const user = appState.user;
-  if (!user) return;
-  const content = `
-<p class="mb-4">Serás redirigido para configurar tu pago.</p>
-<p class="mb-6">Por favor, asegúrate de usar el mismo email con el que te registraste:</p>
-<p class="mb-6 font-bold text-center bg-gray-100 p-2 rounded">${user.email}</p>
-<p class="text-sm text-gray-500">Si este no es el correo correcto, puedes volver al inicio para ingresar con otra cuenta.</p>
-`;
-  const footer = `
-<button type="button" id="logout-from-subscription-modal" class="btn-secondary px-4 py-2">Volver al Inicio</button>
-<button id="confirm-gumroad-redirect" class="btn-primary px-4 py-2">Entendido, ir al Checkout</button>
-`;
-  showModal(content, 'Atención', footer);
 }
 
 async function handleAnnulSale(saleId) {
@@ -2073,36 +2058,11 @@ export function setupEventListeners() {
           input.focus();
         }
       },
-      'start-trial-btn': () => handleStartSubscriptionFlow(),
-      'subscribe-now-btn': () => handleStartSubscriptionFlow(),
-      'cancel-validation-btn': () =>
-        setData('profile', 'main', { subscriptionStatus: 'pending_trial_setup' }, true),
+      'start-trial-btn': (button) => startCheckout(button),
+      'subscribe-now-btn': (button) => startCheckout(button),
       'logout-from-subscription-modal': () => {
         document.getElementById('modal-container').innerHTML = '';
         signOut(auth);
-      },
-      'confirm-gumroad-redirect': async (button) => {
-        const user = appState.user;
-        if (!user) return;
-
-        const gumroadLink = `https://pacomatic.gumroad.com/l/scnaca?user_id=${user.uid}&email=${user.email}`;
-        const paymentWindow = window.open(gumroadLink, '_blank');
-        if (!paymentWindow) {
-          showModal(
-            'Tu navegador ha bloqueado la ventana de pago. Por favor, deshabilita el bloqueador de pop-ups para este sitio e inténtalo de nuevo.'
-          );
-          return;
-        }
-
-        document.getElementById('modal-container').innerHTML = '';
-        setGlobalLoading(true, button, 'Redirigiendo...');
-        await setData(
-          'profile',
-          'main',
-          { subscriptionStatus: 'pending_payment_validation' },
-          true
-        );
-        setGlobalLoading(false, button);
       },
       'toggle-sale-form-btn': () =>
         document.getElementById('add-sale-form-container')?.classList.toggle('hidden'),

@@ -29,6 +29,14 @@ import {
 } from './state.js';
 import { loadAllData } from './api.js'; // Función que carga los datos principales
 import { showModal } from './ui/modales.js';
+import {
+  getAccess,
+  ensureTrial,
+  syncAfterCheckout,
+  renderTrialBanner,
+  removeTrialBanner,
+  showPaywall,
+} from './subscription.js';
 import { setGlobalLoading } from './events.js'; // Para manejar loading global
 
 // Función auxiliar para mostrar errores de autenticación
@@ -37,63 +45,17 @@ function showAuthError(message) {
 }
 
 /**
- * Verifica el estado de la suscripción directamente en Firestore.
- * @param {string} userIdToCheck El UID del usuario CUYA suscripción queremos verificar (normalmente el admin).
- * @returns {Promise<boolean>} True si la suscripción está activa, false en caso contrario.
+ * Lee el perfil del admin dueño de la cuenta y calcula si tiene acceso (suscripción activa o prueba vigente).
+ * @param {string} adminId UID del admin (para empleados, el admin del que dependen).
+ * @param {object|null} knownProfile Perfil ya leído (si es el mismo usuario).
  */
-async function checkSubscription(userIdToCheck) {
-  console.log(`[Auth] Verificando suscripción Firestore para UID: ${userIdToCheck}`);
-  if (!userIdToCheck) {
-    console.error('[Auth] checkSubscription llamado sin userIdToCheck.');
-    return false;
-  }
+async function checkAccess(adminId, knownProfile = null) {
   try {
-    const profileRef = doc(db, `users/${userIdToCheck}/profile/main`);
-    const profileDoc = await getDoc(profileRef);
-
-    if (profileDoc.exists()) {
-      const profileData = profileDoc.data();
-      if (profileData.subscriptionStatus === 'active') {
-        console.log(`[Auth] Suscripción activa encontrada en Firestore para ${userIdToCheck}.`);
-        return true;
-      } else {
-        console.log(
-          `[Auth] Suscripción NO activa en Firestore para ${userIdToCheck} (status: ${
-            profileData.subscriptionStatus || 'no definido'
-          }).`
-        );
-        return false;
-      }
-    } else {
-      console.warn(`[Auth] Perfil no encontrado para ${userIdToCheck} durante checkSubscription.`);
-      return false; // Si no hay perfil, no hay suscripción
-    }
+    const profile = knownProfile || (await getDoc(doc(db, `users/${adminId}/profile/main`))).data();
+    return getAccess(profile);
   } catch (error) {
-    console.error(`[Auth] Error severo en checkSubscription para ${userIdToCheck}:`, error);
-    return false; // Asumir no activa en caso de error
-  }
-}
-
-// Muestra el modal de suscripción
-function showSubscriptionPrompt(userId) {
-  const modalContent = `<h3 class="text-xl font-bold mb-4">Acceso Restringido</h3><p>Necesitas una suscripción activa.</p><p class="mt-2">Puedes suscribirte haciendo clic abajo.</p>`;
-  const footer = `<button id="modal-logout-btn" class="btn-secondary px-4 py-2 close-modal-btn">Cerrar Sesión</button><button id="modal-pay-btn" class="btn-primary px-4 py-2">Pagar Suscripción</button>`;
-  showModal(modalContent, 'Suscripción Requerida', footer);
-  const modalContainer = document.getElementById('modal-container');
-  if (modalContainer) {
-    modalContainer.removeEventListener('click', handleSubscriptionModalClick); // Limpiar listener
-    modalContainer.addEventListener('click', handleSubscriptionModalClick); // Añadir listener
-  }
-}
-
-// Handler para botones del modal de suscripción
-function handleSubscriptionModalClick(event) {
-  if (event.target.id === 'modal-logout-btn') {
-    signOut(auth);
-  } else if (event.target.id === 'modal-pay-btn') {
-    const subscriptionUrl =
-      'https://www.mercadopago.com.ar/subscriptions/checkout?preapproval_plan_id=7685da0fece444b88083185c7cd69d53';
-    window.location.href = subscriptionUrl;
+    console.error(`[Auth] Error verificando acceso de ${adminId}:`, error);
+    return { allowed: false, kind: 'none' };
   }
 }
 
@@ -256,6 +218,14 @@ export function initializeAuth() {
         if (!profileDoc.exists()) throw new Error('Perfil no encontrado.'); // Error si no hay perfil
 
         userProfileData = profileDoc.data();
+
+        // Vuelta desde Mercado Pago: verificar el pago antes de decidir el acceso.
+        const returnedStatus = await syncAfterCheckout();
+        // Admin nuevo (o anterior a la prueba gratis): iniciar los 7 días de prueba.
+        const changed = await ensureTrial(userProfileData);
+        if (changed || returnedStatus) {
+          userProfileData = (await getDoc(profileRef)).data();
+        }
         console.log('[Auth] Perfil encontrado:', userProfileData);
 
         // 2. Determinar Rol y AdminId (Validando)
@@ -275,14 +245,19 @@ export function initializeAuth() {
           `[Auth] Rol: ${userRole}, AdminID: ${userAdminId}, Verificando Sub de: ${userIdToCheckSubscription}`
         );
 
-        // 3. Verificar Suscripción
-        const hasActiveSubscription = await checkSubscription(userIdToCheckSubscription);
+        // 3. Verificar acceso (suscripción activa o prueba gratis vigente)
+        const access = await checkAccess(
+          userIdToCheckSubscription,
+          userRole === 'admin' ? userProfileData : null
+        );
 
         // 4. Decidir Acceso
-        if (hasActiveSubscription) {
-          console.log('[Auth] Acceso CONCEDIDO.');
+        if (access.allowed) {
+          console.log(`[Auth] Acceso CONCEDIDO (${access.kind}).`);
           authContainer?.classList.add('hidden');
           appContainer?.classList.remove('hidden');
+          if (userRole === 'admin') renderTrialBanner(access);
+          else removeTrialBanner();
 
           // Establecer estado global (ANTES de loadAllData)
           setState({
@@ -302,19 +277,29 @@ export function initializeAuth() {
           // incluso si loadAllData también lo intenta.
           setState({ isDataLoading: false });
           loginSuccessful = true; // Marcar éxito para el finally
+          if (returnedStatus === 'active') {
+            showModal('¡Tu suscripción quedó activa! Gracias por confiar en iFlow Pro.', 'Pago confirmado');
+          }
         } else {
-          // Suscripción NO activa
-          console.warn('[Auth] Acceso DENEGADO: Suscripción inactiva.');
+          // Sin acceso: prueba vencida, suscripción cancelada, etc.
+          console.warn(`[Auth] Acceso DENEGADO (${access.kind}).`);
           authContainer?.classList.add('hidden');
           appContainer?.classList.add('hidden');
-          showSubscriptionPrompt(user.uid);
+          removeTrialBanner();
+          if (returnedStatus && returnedStatus !== 'active') {
+            showModal(
+              'Todavía no recibimos la confirmación de tu pago. Puede tardar unos minutos: vuelve a ingresar en un rato.',
+              'Pago en proceso'
+            );
+          } else {
+            showPaywall(userRole === 'employee' ? 'none' : access.kind);
+          }
           clearFirebaseListeners();
           resetState({
             user: { uid: user.uid, email: user.email },
             role: userRole,
             adminId: userAdminId,
           });
-          // No marcamos loginSuccessful = true;
         }
       } catch (error) {
         // Captura errores de getDoc, validación de rol/adminId, checkSubscription, loadAllData
@@ -333,6 +318,7 @@ export function initializeAuth() {
       console.log('[Auth] No hay usuario logueado.');
       authContainer?.classList.remove('hidden');
       appContainer?.classList.add('hidden');
+      removeTrialBanner();
       clearFirebaseListeners();
       resetState();
       document.getElementById('modal-container').innerHTML = '';

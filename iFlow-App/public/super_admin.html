@@ -1,6 +1,7 @@
 <!DOCTYPE html>
 <html lang="es" class="dark">
   <head>
+    <meta name="robots" content="noindex, nofollow" />
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>iFlow - Panel Maestro</title>
@@ -105,6 +106,9 @@
           </div>
           <button type="submit" id="god-submit" class="w-full bg-god-accent hover:bg-violet-600 text-white font-bold py-3.5 rounded-xl shadow-lg transition-all active:scale-95 mt-4">
             Ingresar al Sistema
+          </button>
+          <button type="button" id="god-google-btn" class="w-full bg-white/5 hover:bg-white/10 border border-white/10 text-gray-200 font-semibold py-3.5 rounded-xl transition-all mt-3">
+            <i class="fab fa-google mr-2"></i>Continuar con Google
           </button>
         </form>
         <p id="login-error" class="hidden text-red-400 text-sm font-bold text-center mt-6 bg-red-900/20 p-3 rounded-lg border border-red-900/30">Credenciales inválidas</p>
@@ -219,11 +223,13 @@
     <script type="module">
       // Importaciones y Configuración
       import { initializeApp } from 'https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js';
-      import { getAuth, signInWithEmailAndPassword, signOut, onAuthStateChanged } from 'https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js';
+      import { getAuth, signInWithEmailAndPassword, signInWithPopup, GoogleAuthProvider, signOut, onAuthStateChanged } from 'https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js';
       import { getFirestore, collectionGroup, collection, query, getDocs, doc, updateDoc, getDoc, deleteDoc, serverTimestamp } from 'https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js';
       import { firebaseConfig } from './js/firebase-config.js';
 
       const CONFIG = { SUB_PRICE: 19.99, REF_COST: 4.99 };
+      // Único usuario autorizado (el mismo UID que firestore.rules reconoce como super admin).
+      const GOD_UIDS = ['381pwq4ecbXQFxBdKhb6jXOa96F2', 'KLnZ4YLmfIbIUgq1yWNoIcaGgAv2'];
       const app = initializeApp(firebaseConfig);
       const db = getFirestore(app);
       const auth = getAuth(app);
@@ -248,6 +254,15 @@
 
       // --- AUTHENTICATION ---
       onAuthStateChanged(auth, (user) => {
+          if (user && !GOD_UIDS.includes(user.uid)) {
+              // Cualquier otra cuenta (clientes, empleados) queda fuera y se cierra su sesión.
+              signOut(auth);
+              ui.login.error.textContent = 'Acceso exclusivo del administrador del sistema.';
+              ui.login.error.classList.remove('hidden');
+              ui.login.btn.disabled = false;
+              ui.login.btn.textContent = 'Ingresar al Sistema';
+              return;
+          }
           if (user) {
               ui.screens.auth.classList.add('hidden');
               ui.screens.app.classList.remove('hidden');
@@ -269,9 +284,21 @@
           try {
               await signInWithEmailAndPassword(auth, email, password);
           } catch (error) {
+              ui.login.error.textContent = 'Credenciales inválidas';
               ui.login.error.classList.remove('hidden');
               ui.login.btn.disabled = false;
               ui.login.btn.textContent = 'Ingresar al Sistema';
+          }
+      });
+
+      document.getElementById('god-google-btn')?.addEventListener('click', async () => {
+          ui.login.error.classList.add('hidden');
+          try {
+              await signInWithPopup(auth, new GoogleAuthProvider());
+          } catch (error) {
+              if (error.code === 'auth/popup-closed-by-user' || error.code === 'auth/cancelled-popup-request') return;
+              ui.login.error.textContent = 'No se pudo ingresar con Google';
+              ui.login.error.classList.remove('hidden');
           }
       });
 

@@ -5,7 +5,7 @@ service cloud.firestore {
     // --- 1. DEFINICIÓN DEL MODO DIOS ---
     // Reemplaza 'TU_UID_AQUI' con el UID que copiaste en el Paso 1
     function isGod() {
-      return request.auth != null && request.auth.uid == "381pwq4ecbXQFxBdKhb6jXOa96F2";
+      return request.auth != null && request.auth.uid in ["381pwq4ecbXQFxBdKhb6jXOa96F2", "KLnZ4YLmfIbIUgq1yWNoIcaGgAv2"];
     }
 
     // --- 2. PERMISOS UNIVERSALES PARA DIOS ---
@@ -20,6 +20,19 @@ service cloud.firestore {
     function isAdmin(userId) {
       return exists(/databases/$(database)/documents/users/$(userId)/profile/main) &&
              get(/databases/$(database)/documents/users/$(userId)/profile/main).data.role == 'admin';
+    }
+
+    // Campos de suscripción: solo los escriben las Cloud Functions (Admin SDK), nunca el cliente.
+    function subscriptionFields() {
+      return ['subscriptionStatus', 'trialStartedAt', 'trialEndsAt', 'mp_preapprovalId', 'lastSubscriptionCheck'];
+    }
+    function noSubscriptionChange() {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(subscriptionFields());
+    }
+    // Al crear un perfil el cliente solo puede dejar 'none' (admin nuevo) o 'inherited' (empleado).
+    function validNewSubscription() {
+      return request.resource.data.subscriptionStatus in ['none', 'inherited'] &&
+             !request.resource.data.keys().hasAny(['trialStartedAt', 'trialEndsAt', 'mp_preapprovalId', 'lastSubscriptionCheck']);
     }
 
     match /referralCodes/{code} {
@@ -37,11 +50,11 @@ service cloud.firestore {
          get(/databases/$(database)/documents/users/$(request.auth.uid)/profile/main).data.adminId == userId)
       );
       allow list: if request.auth != null;
-      allow create: if profileDocId == 'main' && request.auth != null && (
+      allow create: if profileDocId == 'main' && request.auth != null && validNewSubscription() && (
            request.auth.uid == userId ||
            (isAdmin(request.auth.uid) && request.resource.data.adminId == request.auth.uid)
       );
-      allow update: if profileDocId == 'main' && request.auth != null && (
+      allow update: if profileDocId == 'main' && request.auth != null && noSubscriptionChange() && (
         request.auth.uid == userId ||
         (isAdmin(request.auth.uid) && resource.data.adminId == request.auth.uid) ||
         (
