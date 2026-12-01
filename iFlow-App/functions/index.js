@@ -284,6 +284,11 @@ if (PAYMENTS) exports.mpWebhook = onRequest({ secrets: [MP_ACCESS_TOKEN, MP_WEBH
     await applyPreapproval(preapproval);
     return res.status(200).send('OK');
   } catch (error) {
+    if (error.status === 404) {
+      // La suscripción no existe (p. ej. notificación de prueba): no tiene sentido reintentar.
+      logger.warn('Webhook para una suscripción inexistente', { id });
+      return res.status(200).send('OK (suscripción no encontrada)');
+    }
     logger.error('Error procesando webhook', { id, status: error.status, details: error.details });
     // 500 para que Mercado Pago reintente.
     return res.status(500).send('Error');
