@@ -23,16 +23,16 @@ const db = admin.firestore();
 
 setGlobalOptions({ maxInstances: 10, region: 'us-central1' });
 
-// Las funciones de pago necesitan el secreto MP_ACCESS_TOKEN en Secret Manager.
-// Se publican con:  $env:ENABLE_PAYMENTS='1'; firebase deploy --only functions
-const PAYMENTS = process.env.ENABLE_PAYMENTS === '1';
+// Las funciones de pago usan el secreto MP_ACCESS_TOKEN (Secret Manager).
+const PAYMENTS = true;
 const MP_ACCESS_TOKEN = PAYMENTS ? defineSecret('MP_ACCESS_TOKEN') : null;
+// Clave secreta del webhook (panel de Mercado Pago > Webhooks): valida la firma de cada notificación.
+const MP_WEBHOOK_SECRET = defineSecret('MP_WEBHOOK_SECRET');
 
 const PROJECT_ID = 'iflowapp-94b0b';
 const TRIAL_DAYS = 7;
 const PRICE_USD = 25;
 const APP_URL = `https://${PROJECT_ID}.web.app/app.html`;
-const WEBHOOK_URL = `https://us-central1-${PROJECT_ID}.cloudfunctions.net/mpWebhook`;
 
 // Estados de perfil desde los que se puede iniciar la prueba.
 const TRIAL_ELIGIBLE = [undefined, null, 'none', 'pending_trial_setup', 'pending_payment_validation'];
@@ -97,6 +97,35 @@ async function applyPreapproval(preapproval) {
   await ref.update(update);
   logger.info('Suscripción actualizada', { uid, mpStatus: preapproval.status, newStatus });
   return newStatus || snap.data().subscriptionStatus || null;
+}
+
+
+// Valida la firma x-signature que Mercado Pago agrega a cada webhook (HMAC-SHA256).
+function verifyMpSignature(req, secret) {
+  const signature = req.get('x-signature');
+  if (!signature || !secret) return false;
+  const parts = {};
+  signature.split(',').forEach((part) => {
+    const i = part.indexOf('=');
+    if (i > 0) parts[part.slice(0, i).trim()] = part.slice(i + 1).trim();
+  });
+  if (!parts.ts || !parts.v1) return false;
+
+  let dataId = (req.query && req.query['data.id']) || (req.body && req.body.data && req.body.data.id);
+  if (dataId !== undefined && dataId !== null) {
+    dataId = String(dataId);
+    if (/^[a-z0-9]+$/i.test(dataId)) dataId = dataId.toLowerCase();
+  }
+  const requestId = req.get('x-request-id');
+  let manifest = '';
+  if (dataId) manifest += `id:${dataId};`;
+  if (requestId) manifest += `request-id:${requestId};`;
+  manifest += `ts:${parts.ts};`;
+
+  const expected = crypto.createHmac('sha256', secret).update(manifest).digest('hex');
+  const a = Buffer.from(expected);
+  const b = Buffer.from(String(parts.v1));
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
 }
 
 function requireAuth(request) {
@@ -180,7 +209,6 @@ if (PAYMENTS) exports.createSubscription = onCall({ secrets: [MP_ACCESS_TOKEN] }
           currency_id: 'ARS',
         },
         back_url: `${APP_URL}?mp=return`,
-        notification_url: WEBHOOK_URL,
         external_reference: uid,
         payer_email: email,
         status: 'pending', // suscripción sin plan: Mercado Pago devuelve el link de pago (init_point)
@@ -231,7 +259,12 @@ if (PAYMENTS) exports.syncSubscription = onCall({ secrets: [MP_ACCESS_TOKEN] }, 
 // ---------------------------------------------------------------------------
 // Webhook de Mercado Pago
 // ---------------------------------------------------------------------------
-if (PAYMENTS) exports.mpWebhook = onRequest({ secrets: [MP_ACCESS_TOKEN] }, async (req, res) => {
+if (PAYMENTS) exports.mpWebhook = onRequest({ secrets: [MP_ACCESS_TOKEN, MP_WEBHOOK_SECRET] }, async (req, res) => {
+  // Solo se aceptan notificaciones firmadas por Mercado Pago.
+  if (!verifyMpSignature(req, MP_WEBHOOK_SECRET.value())) {
+    logger.warn('Webhook rechazado: firma inválida o ausente');
+    return res.status(401).send('Firma inválida');
+  }
   const body = req.body || {};
   const query = req.query || {};
   const type = body.type || query.type || query.topic;

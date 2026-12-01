@@ -75,6 +75,18 @@ export async function startCheckout(button) {
   }
 }
 
+/** Respaldo: si hay una suscripción iniciada que aún no figura activa, la verifica con Mercado Pago. */
+export async function syncIfPending(profile) {
+  if (!profile?.mp_preapprovalId || profile.subscriptionStatus === 'active') return null;
+  try {
+    const { data } = await call('syncSubscription')();
+    return data?.status || null;
+  } catch (error) {
+    console.warn('[Subscription] No se pudo verificar la suscripción pendiente:', error);
+    return null;
+  }
+}
+
 /** Al volver de Mercado Pago (?mp=return): verifica el estado del pago. Devuelve el estado o null. */
 export async function syncAfterCheckout() {
   const params = new URLSearchParams(window.location.search);

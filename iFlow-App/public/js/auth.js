@@ -33,6 +33,7 @@ import {
   getAccess,
   ensureTrial,
   syncAfterCheckout,
+  syncIfPending,
   renderTrialBanner,
   removeTrialBanner,
   showPaywall,
@@ -221,9 +222,10 @@ export function initializeAuth() {
 
         // Vuelta desde Mercado Pago: verificar el pago antes de decidir el acceso.
         const returnedStatus = await syncAfterCheckout();
+        const pendingStatus = returnedStatus ? null : await syncIfPending(userProfileData);
         // Admin nuevo (o anterior a la prueba gratis): iniciar los 7 días de prueba.
         const changed = await ensureTrial(userProfileData);
-        if (changed || returnedStatus) {
+        if (changed || returnedStatus || pendingStatus) {
           userProfileData = (await getDoc(profileRef)).data();
         }
         console.log('[Auth] Perfil encontrado:', userProfileData);
