@@ -98,9 +98,16 @@ async function fetchAndSetDolarData() {
 
   if ((marketSellRate !== null || marketBuyRate !== null) && appState.user?.uid) {
     const dataToUpdate = {};
-    if (marketSellRate !== null) dataToUpdate.marketRate = marketSellRate;
-    if (marketBuyRate !== null) dataToUpdate.marketBuyRate = marketBuyRate;
-    setData('profile', 'main', dataToUpdate, true);
+    // Solo se escribe lo que cambió: evita una escritura a Firestore en cada carga.
+    if (marketSellRate !== null && marketSellRate !== userProfile?.marketRate) {
+      dataToUpdate.marketRate = marketSellRate;
+    }
+    if (marketBuyRate !== null && marketBuyRate !== userProfile?.marketBuyRate) {
+      dataToUpdate.marketBuyRate = marketBuyRate;
+    }
+    if (Object.keys(dataToUpdate).length > 0) {
+      setData('profile', 'main', dataToUpdate, true);
+    }
   }
 }
 
