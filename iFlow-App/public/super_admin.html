@@ -1,0 +1,605 @@
+<!DOCTYPE html>
+<html lang="es" class="dark">
+  <head>
+    <meta name="robots" content="noindex, nofollow" />
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>iFlow - Panel Maestro</title>
+    
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script>
+      tailwind.config = {
+        darkMode: 'class',
+        theme: {
+          extend: {
+            colors: {
+              god: {
+                900: '#111827', // Gray 900 (Fondo Sólido)
+                800: '#1f2937', // Gray 800 (Paneles)
+                700: '#374151', // Gray 700 (Bordes)
+                accent: '#8b5cf6', // Violeta
+                success: '#10b981', 
+                warning: '#f59e0b',
+                danger: '#ef4444',
+              }
+            },
+            fontFamily: { sans: ['Inter', 'sans-serif'] }
+          }
+        }
+      }
+    </script>
+
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700;900&display=swap" rel="stylesheet" />
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css" />
+
+    <style>
+      body { font-family: 'Inter', sans-serif; background-color: #111827; color: #f3f4f6; }
+      
+      /* Paneles Sólidos (Sin Glassmorphism para mejor lectura) */
+      .panel {
+        background-color: #1f2937;
+        border: 1px solid #374151;
+        box-shadow: 0 10px 15px -3px rgba(0, 0, 0, 0.3);
+      }
+
+      .input-god {
+        @apply w-full bg-gray-900 border border-gray-700 text-white px-4 py-3 rounded-lg focus:outline-none focus:border-god-accent focus:ring-1 focus:ring-god-accent transition-all placeholder-gray-500;
+      }
+
+      /* Scrollbar */
+      ::-webkit-scrollbar { width: 10px; height: 10px; }
+      ::-webkit-scrollbar-track { background: #111827; }
+      ::-webkit-scrollbar-thumb { background: #374151; border-radius: 5px; }
+      ::-webkit-scrollbar-thumb:hover { background: #4b5563; }
+
+      /* Animaciones */
+      .fade-in { animation: fadeIn 0.3s ease-out forwards; }
+      @keyframes fadeIn { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: translateY(0); } }
+
+      /* Menú Flotante */
+      #floating-menu {
+        position: fixed; z-index: 9999; display: none; width: 200px;
+        background: #1f2937; border: 1px solid #4b5563; 
+        box-shadow: 0 20px 25px -5px rgba(0, 0, 0, 0.5);
+        border-radius: 0.75rem; overflow: hidden;
+      }
+      #floating-menu.open { display: block; animation: fadeIn 0.1s ease-out; }
+      #floating-menu button {
+        width: 100%; text-align: left; padding: 10px 16px; font-size: 0.85rem; color: #e5e7eb;
+        transition: background 0.2s; display: flex; align-items: center; gap: 10px;
+      }
+      #floating-menu button:hover { background: #374151; color: white; }
+
+      /* Modal */
+      .modal-backdrop {
+        position: fixed; inset: 0; background: rgba(0,0,0,0.85); backdrop-filter: blur(2px);
+        display: flex; align-items: center; justify-content: center; z-index: 100;
+        opacity: 0; pointer-events: none; transition: opacity 0.2s;
+      }
+      .modal-backdrop.open { opacity: 1; pointer-events: auto; }
+      .modal-content {
+        background: #1f2937; border: 1px solid #374151; width: 95%; max-width: 900px;
+        border-radius: 1rem; box-shadow: 0 25px 50px -12px rgba(0, 0, 0, 0.5);
+        transform: scale(0.95); transition: transform 0.2s; max-height: 90vh; display: flex; flex-direction: column;
+      }
+      .modal-backdrop.open .modal-content { transform: scale(1); }
+    </style>
+  </head>
+  <body class="antialiased min-h-screen flex flex-col">
+
+    <div id="auth-screen" class="fixed inset-0 z-[60] flex items-center justify-center p-4 bg-gray-900">
+      <div class="panel w-full max-w-sm p-8 rounded-2xl text-center border-t-4 border-t-god-accent">
+        <div class="w-20 h-20 bg-gray-800 rounded-full flex items-center justify-center mx-auto mb-6 shadow-lg border border-gray-700">
+          <i class="fas fa-fingerprint text-4xl text-god-accent"></i>
+        </div>
+        <h1 class="text-3xl font-black text-white tracking-tight mb-2">iFlow <span class="text-god-accent">God</span></h1>
+        <p class="text-gray-400 text-sm mb-8 uppercase tracking-widest font-bold">Panel de Control</p>
+
+        <form id="god-login-form" class="space-y-5 text-left">
+          <div>
+            <label class="text-xs font-bold text-gray-500 uppercase ml-1">Email</label>
+            <input type="email" id="god-email" class="input-god mt-1" placeholder="admin@iflow.pro" required />
+          </div>
+          <div>
+            <label class="text-xs font-bold text-gray-500 uppercase ml-1">Contraseña</label>
+            <input type="password" id="god-password" class="input-god mt-1" placeholder="••••••••" required />
+          </div>
+          <button type="submit" id="god-submit" class="w-full bg-god-accent hover:bg-violet-600 text-white font-bold py-3.5 rounded-xl shadow-lg transition-all active:scale-95 mt-4">
+            Ingresar al Sistema
+          </button>
+          <button type="button" id="god-google-btn" class="w-full bg-white/5 hover:bg-white/10 border border-white/10 text-gray-200 font-semibold py-3.5 rounded-xl transition-all mt-3">
+            <i class="fab fa-google mr-2"></i>Continuar con Google
+          </button>
+        </form>
+        <p id="login-error" class="hidden text-red-400 text-sm font-bold text-center mt-6 bg-red-900/20 p-3 rounded-lg border border-red-900/30">Credenciales inválidas</p>
+      </div>
+    </div>
+
+    <div id="admin-content" class="hidden flex-1 flex flex-col relative z-0">
+      
+      <nav class="sticky top-0 z-40 bg-gray-900 border-b border-gray-800 shadow-xl">
+        <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
+          <div class="flex items-center justify-between h-20">
+            <div class="flex items-center gap-4">
+               <div class="w-10 h-10 bg-god-accent rounded-lg flex items-center justify-center shadow-lg text-white text-xl font-bold">
+                 <i class="fas fa-bolt"></i>
+               </div>
+               <div>
+                   <h1 class="text-xl font-black text-white tracking-tight">iFlow <span class="text-god-accent">God Mode</span></h1>
+                   <div class="flex items-center gap-2">
+                       <span class="w-2 h-2 bg-green-500 rounded-full animate-pulse"></span>
+                       <span class="text-xs text-gray-400 font-mono">Conectado: <span id="admin-uid-display" class="text-gray-300">...</span></span>
+                   </div>
+               </div>
+            </div>
+            
+            <div class="flex items-center gap-4">
+              <button onclick="window.location.reload()" class="p-3 text-gray-400 hover:text-white hover:bg-gray-800 rounded-lg transition-colors" title="Recargar"><i class="fas fa-sync-alt fa-lg"></i></button>
+              <button onclick="window.logout()" class="bg-red-900/20 hover:bg-red-900/40 text-red-400 border border-red-900/30 px-5 py-2.5 rounded-lg text-sm font-bold transition-all flex items-center gap-2">
+                  <i class="fas fa-power-off"></i> Salir
+              </button>
+            </div>
+          </div>
+        </div>
+      </nav>
+
+      <main class="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-8 fade-in">
+        
+        <div class="grid grid-cols-1 md:grid-cols-4 gap-5 mb-8">
+          <div class="panel p-5 rounded-xl border-l-4 border-blue-500 relative overflow-hidden">
+             <div class="flex justify-between relative z-10">
+                 <div><p class="text-xs font-bold text-gray-400 uppercase tracking-wider">Total Usuarios</p><h3 id="stat-total-users" class="text-3xl font-black text-white mt-1">-</h3></div>
+                 <div class="w-12 h-12 bg-blue-500/10 rounded-xl flex items-center justify-center text-blue-400"><i class="fas fa-users text-xl"></i></div>
+             </div>
+          </div>
+          
+          <div class="panel p-5 rounded-xl border-l-4 border-emerald-500 relative overflow-hidden">
+             <div class="flex justify-between relative z-10">
+                 <div><p class="text-xs font-bold text-gray-400 uppercase tracking-wider">Pagos Activos</p><h3 id="stat-active-admins" class="text-3xl font-black text-white mt-1">-</h3></div>
+                 <div class="w-12 h-12 bg-emerald-500/10 rounded-xl flex items-center justify-center text-emerald-400"><i class="fas fa-check-circle text-xl"></i></div>
+             </div>
+          </div>
+
+          <div class="panel p-5 rounded-xl border-l-4 border-purple-500 relative overflow-hidden">
+             <div class="flex justify-between relative z-10">
+                 <div><p class="text-xs font-bold text-gray-400 uppercase tracking-wider">Empleados</p><h3 id="stat-employees" class="text-3xl font-black text-white mt-1">-</h3></div>
+                 <div class="w-12 h-12 bg-purple-500/10 rounded-xl flex items-center justify-center text-purple-400"><i class="fas fa-id-badge text-xl"></i></div>
+             </div>
+          </div>
+
+          <div class="panel p-5 rounded-xl border-l-4 border-god-accent relative overflow-hidden">
+             <div class="flex justify-between relative z-10">
+                 <div><p class="text-xs font-bold text-gray-400 uppercase tracking-wider">Ingresos (MRR)</p><h3 id="stat-revenue" class="text-3xl font-black text-white mt-1">-</h3></div>
+                 <div class="w-12 h-12 bg-violet-500/10 rounded-xl flex items-center justify-center text-god-accent"><i class="fas fa-dollar-sign text-xl"></i></div>
+             </div>
+          </div>
+        </div>
+
+        <div class="panel rounded-xl overflow-hidden flex flex-col min-h-[600px]">
+          
+          <div class="p-5 border-b border-gray-700 bg-gray-800 flex flex-col md:flex-row justify-between items-center gap-4">
+            <h2 class="text-lg font-bold text-white flex items-center gap-3">
+              <span class="w-8 h-8 rounded bg-gray-700 flex items-center justify-center"><i class="fas fa-database text-gray-400"></i></span>
+              Base de Datos Maestra
+            </h2>
+            
+            <div id="filter-tabs" class="flex p-1 bg-gray-900 rounded-lg border border-gray-700 shadow-inner">
+              <button class="px-5 py-2 text-xs font-bold rounded-md text-white bg-gray-700 shadow transition-all" data-filter="all">Todos</button>
+              <button class="px-5 py-2 text-xs font-bold rounded-md text-gray-400 hover:text-white hover:bg-gray-800 transition-all" data-filter="admins">Admins</button>
+              <button class="px-5 py-2 text-xs font-bold rounded-md text-gray-400 hover:text-white hover:bg-gray-800 transition-all" data-filter="referrals">Referidos</button>
+              <button class="px-5 py-2 text-xs font-bold rounded-md text-gray-400 hover:text-white hover:bg-gray-800 transition-all flex items-center gap-2" data-filter="withdrawals">
+                Retiros <span id="withdrawals-badge" class="bg-god-accent text-white text-[10px] px-1.5 py-0.5 rounded shadow hidden">0</span>
+              </button>
+            </div>
+          </div>
+
+          <div class="overflow-x-auto flex-1 bg-gray-900 pb-32 relative">
+            <table class="min-w-full text-left border-collapse">
+              <thead class="bg-gray-800 text-xs uppercase text-gray-400 font-bold sticky top-0 z-10 shadow-md">
+                <tr id="table-header-row"></tr>
+              </thead>
+              <tbody id="user-list" class="divide-y divide-gray-800 text-sm text-gray-300">
+                <tr><td colspan="5" class="p-20 text-center"><i class="fas fa-circle-notch fa-spin text-3xl text-god-accent mb-4"></i><p class="text-gray-500 font-medium">Sincronizando con Firestore...</p></td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+      </main>
+    </div>
+
+    <div id="floating-menu"></div>
+
+    <div id="god-modal" class="modal-backdrop">
+        <div class="modal-content">
+            <div class="p-5 border-b border-gray-700 flex justify-between items-center bg-gray-800 rounded-t-2xl">
+                <h3 id="modal-title" class="text-xl font-bold text-white flex items-center gap-3"></h3>
+                <button onclick="closeModal()" class="w-9 h-9 rounded-full bg-gray-700 hover:bg-gray-600 flex items-center justify-center text-gray-300 transition-colors"><i class="fas fa-times"></i></button>
+            </div>
+            <div id="modal-body" class="p-8 overflow-y-auto flex-1 bg-gray-900"></div>
+        </div>
+    </div>
+
+    <script type="module">
+      // Importaciones y Configuración
+      import { initializeApp } from 'https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js';
+      import { getAuth, signInWithEmailAndPassword, signInWithPopup, GoogleAuthProvider, signOut, onAuthStateChanged } from 'https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js';
+      import { getFirestore, collectionGroup, collection, query, getDocs, doc, updateDoc, getDoc, deleteDoc, serverTimestamp } from 'https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js';
+      import { firebaseConfig } from './js/firebase-config.js';
+
+      const CONFIG = { SUB_PRICE: 19.99, REF_COST: 4.99 };
+      // Único usuario autorizado (el mismo UID que firestore.rules reconoce como super admin).
+      const GOD_UIDS = ['381pwq4ecbXQFxBdKhb6jXOa96F2', 'KLnZ4YLmfIbIUgq1yWNoIcaGgAv2'];
+      const app = initializeApp(firebaseConfig);
+      const db = getFirestore(app);
+      const auth = getAuth(app);
+
+      let allData = [], withdrawalsData = [], currentFilter = 'all';
+
+      // UI References
+      const ui = {
+          screens: { auth: document.getElementById('auth-screen'), app: document.getElementById('admin-content') },
+          login: { form: document.getElementById('god-login-form'), error: document.getElementById('login-error'), btn: document.getElementById('god-submit') },
+          table: { list: document.getElementById('user-list'), header: document.getElementById('table-header-row') },
+          stats: {
+              users: document.getElementById('stat-total-users'),
+              active: document.getElementById('stat-active-admins'),
+              employees: document.getElementById('stat-employees'),
+              revenue: document.getElementById('stat-revenue'),
+              badge: document.getElementById('withdrawals-badge')
+          },
+          uidDisplay: document.getElementById('admin-uid-display'),
+          menu: document.getElementById('floating-menu')
+      };
+
+      // --- AUTHENTICATION ---
+      onAuthStateChanged(auth, (user) => {
+          if (user && !GOD_UIDS.includes(user.uid)) {
+              // Cualquier otra cuenta (clientes, empleados) queda fuera y se cierra su sesión.
+              signOut(auth);
+              ui.login.error.textContent = 'Acceso exclusivo del administrador del sistema.';
+              ui.login.error.classList.remove('hidden');
+              ui.login.btn.disabled = false;
+              ui.login.btn.textContent = 'Ingresar al Sistema';
+              return;
+          }
+          if (user) {
+              ui.screens.auth.classList.add('hidden');
+              ui.screens.app.classList.remove('hidden');
+              if(ui.uidDisplay) ui.uidDisplay.textContent = user.uid.substring(0, 8) + '...';
+              loadAllData();
+          } else {
+              ui.screens.auth.classList.remove('hidden');
+              ui.screens.app.classList.add('hidden');
+          }
+      });
+
+      ui.login.form.addEventListener('submit', async (e) => {
+          e.preventDefault();
+          const email = document.getElementById('god-email').value;
+          const password = document.getElementById('god-password').value;
+          ui.login.btn.disabled = true;
+          ui.login.btn.innerHTML = '<i class="fas fa-circle-notch fa-spin"></i> Accediendo...';
+          ui.login.error.classList.add('hidden');
+          try {
+              await signInWithEmailAndPassword(auth, email, password);
+          } catch (error) {
+              ui.login.error.textContent = 'Credenciales inválidas';
+              ui.login.error.classList.remove('hidden');
+              ui.login.btn.disabled = false;
+              ui.login.btn.textContent = 'Ingresar al Sistema';
+          }
+      });
+
+      document.getElementById('god-google-btn')?.addEventListener('click', async () => {
+          ui.login.error.classList.add('hidden');
+          try {
+              await signInWithPopup(auth, new GoogleAuthProvider());
+          } catch (error) {
+              if (error.code === 'auth/popup-closed-by-user' || error.code === 'auth/cancelled-popup-request') return;
+              ui.login.error.textContent = 'No se pudo ingresar con Google';
+              ui.login.error.classList.remove('hidden');
+          }
+      });
+
+      window.logout = () => signOut(auth);
+
+      // --- DATA HANDLING ---
+      async function loadAllData() {
+          try {
+              // 1. Usuarios
+              const usersSnap = await getDocs(query(collectionGroup(db, 'profile')));
+              allData = [];
+              usersSnap.forEach(d => {
+                  if(d.ref.path.includes('profile/main')) allData.push({ id: d.ref.parent.parent.id, ...d.data() });
+              });
+
+              // 2. Retiros
+              try {
+                  const withdrawSnap = await getDocs(query(collection(db, 'withdrawalRequests')));
+                  withdrawalsData = [];
+                  withdrawSnap.forEach(d => withdrawalsData.push({ id: d.id, ...d.data() }));
+              } catch (e) { console.warn("Permisos insuficientes para retiros"); }
+
+              updateUI();
+          } catch (e) {
+              console.error(e);
+              ui.table.list.innerHTML = `<tr><td colspan="5" class="p-8 text-center text-red-400 font-bold bg-red-900/10 border-l-4 border-red-500">Error de conexión: ${e.message}</td></tr>`;
+          }
+      }
+
+      function updateUI() {
+          const admins = allData.filter(u => u.role === 'admin' && ['active','paid'].includes(u.subscriptionStatus));
+          if(ui.stats.users) ui.stats.users.textContent = allData.length;
+          if(ui.stats.active) ui.stats.active.textContent = admins.length;
+          if(ui.stats.employees) ui.stats.employees.textContent = allData.filter(u => u.role === 'employee').length;
+          if(ui.stats.revenue) ui.stats.revenue.textContent = fmtMoney(admins.length * CONFIG.SUB_PRICE);
+          
+          const pending = withdrawalsData.filter(w => w.status === 'pending').length;
+          if(ui.stats.badge) {
+              ui.stats.badge.textContent = pending;
+              ui.stats.badge.classList.toggle('hidden', pending === 0);
+          }
+          renderTable(currentFilter);
+      }
+
+      // --- RENDER TABLE ---
+      function renderTable(filter) {
+          currentFilter = filter;
+          const list = ui.table.list;
+          const header = ui.table.header;
+          list.innerHTML = '';
+
+          // VISTA RETIROS
+          if (filter === 'withdrawals') {
+              header.innerHTML = `
+                  <th class="px-6 py-4 text-gray-400 uppercase font-bold text-xs">Solicitante</th>
+                  <th class="px-6 py-4 text-center text-gray-400 uppercase font-bold text-xs">Monto</th>
+                  <th class="px-6 py-4 text-gray-400 uppercase font-bold text-xs">Detalles de Pago</th>
+                  <th class="px-6 py-4 text-center text-gray-400 uppercase font-bold text-xs">Fecha</th>
+                  <th class="px-6 py-4 text-right text-gray-400 uppercase font-bold text-xs">Acción</th>
+              `;
+              
+              const sorted = withdrawalsData.sort((a,b) => (a.status==='pending'?-1:1));
+              
+              if(sorted.length === 0) { list.innerHTML = `<tr><td colspan="5" class="p-10 text-center text-gray-500">Sin solicitudes.</td></tr>`; return; }
+
+              list.innerHTML = sorted.map(w => {
+                  const statusClass = w.status === 'pending' ? 'bg-yellow-500/10 text-yellow-500 border-yellow-500/20' : 'bg-green-500/10 text-green-500 border-green-500/20';
+                  
+                  // Botón confirmar pago
+                  const actionBtn = w.status === 'pending' 
+                      ? `<button onclick="window.confirmPayment('${w.id}', '${w.userId}', ${w.amount}, '${w.paymentDetails?.alias || 'N/A'}')" class="bg-god-accent hover:bg-violet-600 text-white px-4 py-2 rounded-lg text-xs font-bold shadow-lg shadow-violet-500/20 transition-all flex items-center gap-2 ml-auto">
+                           <i class="fas fa-check"></i> Aprobar Pago
+                         </button>`
+                      : '<span class="text-xs text-gray-500 flex items-center justify-end gap-1"><i class="fas fa-lock"></i> Procesado</span>';
+
+                  return `
+                  <tr class="hover:bg-gray-800 border-b border-gray-800 transition-colors">
+                      <td class="px-6 py-4">
+                          <div class="font-bold text-white text-sm">${w.userEmail || 'Desconocido'}</div>
+                          <div class="text-[10px] text-gray-500 font-mono mt-0.5">${w.userId}</div>
+                      </td>
+                      <td class="px-6 py-4 text-center">
+                          <div class="text-xl font-black text-white tracking-tight">$${w.amount}</div>
+                          <span class="inline-block px-2 py-0.5 rounded text-[10px] font-bold border uppercase mt-1 ${statusClass}">${w.status}</span>
+                      </td>
+                      <td class="px-6 py-4">
+                          <div class="bg-gray-900 p-3 rounded-lg border border-gray-700 text-xs text-gray-400 space-y-1 w-fit">
+                              <div><span class="text-gray-500">Alias:</span> <span class="text-white font-mono font-bold select-all">${w.paymentDetails?.alias}</span></div>
+                              <div><span class="text-gray-500">Titular:</span> <span class="text-white">${w.paymentDetails?.holder}</span></div>
+                              <div><span class="text-gray-500">WPP:</span> ${w.paymentDetails?.whatsapp}</div>
+                          </div>
+                      </td>
+                      <td class="px-6 py-4 text-center text-xs text-gray-500 font-mono">${w.createdAt ? new Date(w.createdAt.seconds*1000).toLocaleDateString() : '-'}</td>
+                      <td class="px-6 py-4 text-right">${actionBtn}</td>
+                  </tr>`;
+              }).join('');
+              return;
+          }
+
+          // VISTA USUARIOS (CON SUBMENÚ)
+          header.innerHTML = `
+              <th class="px-6 py-4 text-gray-400 uppercase font-bold text-xs">Usuario</th>
+              <th class="px-6 py-4 text-center text-gray-400 uppercase font-bold text-xs">Rol / Estado</th>
+              <th class="px-6 py-4 text-center text-gray-400 uppercase font-bold text-xs">Referidos</th>
+              <th class="px-6 py-4 text-right text-gray-400 uppercase font-bold text-xs">Gestión</th>
+          `;
+          
+          let data = allData;
+          if (filter === 'admins') data = allData.filter(u => u.role === 'admin');
+          if (filter === 'referrals') data = allData.filter(u => (u.referralStats?.totalInvited || 0) > 0);
+
+          ui.table.list.innerHTML = data.map(u => {
+              const refs = u.referralStats?.totalInvited || 0;
+              const roleBadge = u.role === 'admin' ? 'bg-blue-500/10 text-blue-400 border-blue-500/20' : 'bg-gray-700 text-gray-400 border-gray-600';
+              const isPaid = ['active','paid'].includes(u.subscriptionStatus);
+              const statusDot = isPaid ? '<span class="w-2.5 h-2.5 bg-emerald-500 rounded-full inline-block ml-2 shadow-[0_0_8px_#10b981]" title="Activo"></span>' : '<span class="w-2.5 h-2.5 bg-red-500 rounded-full inline-block ml-2 opacity-50" title="Inactivo"></span>';
+
+              return `
+              <tr class="hover:bg-gray-800 border-b border-gray-800 group transition-colors">
+                  <td class="px-6 py-4">
+                      <div class="font-bold text-white text-sm">${u.email || 'N/A'}</div>
+                      <div class="text-[10px] text-gray-500 font-mono mt-0.5">${u.id}</div>
+                  </td>
+                  <td class="px-6 py-4 text-center">
+                      <span class="px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase border ${roleBadge}">${u.role}</span>
+                      ${statusDot}
+                  </td>
+                  <td class="px-6 py-4 text-center font-bold text-gray-300 text-lg">${refs}</td>
+                  <td class="px-6 py-4 text-right">
+                      <button onclick="openMenu(event, '${u.id}', '${u.email}')" class="bg-gray-800 hover:bg-gray-700 text-white px-4 py-2 rounded-lg text-xs font-bold border border-gray-600 transition-all flex items-center gap-2 ml-auto shadow-sm">
+                          <i class="fas fa-cog text-gray-400"></i> Gestionar
+                      </button>
+                  </td>
+              </tr>`;
+          }).join('');
+      }
+
+      // --- MENU FLOTANTE (JS Positioning) ---
+      window.openMenu = (e, uid, email) => {
+          e.stopPropagation();
+          ui.menu.classList.remove('open'); // Reset animation
+          
+          const btnRect = e.currentTarget.getBoundingClientRect();
+          
+          ui.menu.innerHTML = `
+              <div class="p-1">
+                  <button onclick="window.openProfileModal('${uid}')"><i class="fas fa-user-edit text-blue-400 w-4"></i> Editar Perfil</button>
+                  <button onclick="window.openStockModal('${uid}', '${email}')"><i class="fas fa-boxes text-yellow-400 w-4"></i> Ver Stock</button>
+                  <button onclick="window.openSubModal('${uid}')"><i class="fas fa-credit-card text-emerald-400 w-4"></i> Suscripción</button>
+                  <div class="h-px bg-gray-700 my-1"></div>
+                  <button onclick="window.nukeUser('${uid}')" class="text-red-400 hover:bg-red-500/10"><i class="fas fa-trash w-4"></i> Eliminar</button>
+              </div>
+          `;
+
+          // Posicionamiento calculado para flotar por encima
+          const topPos = btnRect.bottom + window.scrollY + 5;
+          const leftPos = btnRect.right - 200; // Ancho del menú aprox
+          
+          ui.menu.style.top = `${topPos}px`;
+          ui.menu.style.left = `${leftPos}px`;
+          
+          // Pequeño delay para permitir que el DOM se pinte antes de animar
+          requestAnimationFrame(() => ui.menu.classList.add('open'));
+      }
+
+      window.addEventListener('click', () => ui.menu.classList.remove('open'));
+      ui.menu.addEventListener('click', e => e.stopPropagation());
+
+      // --- FUNCIONES MODALES ---
+
+      // 1. Confirmar Pago Retiro
+      window.confirmPayment = async (reqId, userId, amount, alias) => {
+          openModal(`<i class="fas fa-money-check-alt text-god-accent mr-2"></i> Confirmar Pago`, `
+              <div class="text-center p-6">
+                  <div class="bg-gray-800 p-4 rounded-xl border border-gray-700 mb-6">
+                      <p class="text-gray-400 text-xs uppercase font-bold mb-1">Monto a Transferir</p>
+                      <h2 class="text-4xl font-black text-white">$${amount} USD</h2>
+                      <p class="text-gray-500 text-xs mt-2">Alias: <span class="text-white font-mono bg-gray-700 px-1 rounded">${alias}</span></p>
+                  </div>
+                  <p class="text-sm text-gray-300 mb-6">Al confirmar, la solicitud pasará a "Pagado" y el saldo se descontará del usuario.</p>
+                  <div class="flex gap-3 justify-center">
+                      <button onclick="closeModal()" class="px-4 py-2 rounded-lg bg-gray-700 hover:bg-gray-600 text-white text-sm font-bold">Cancelar</button>
+                      <button onclick="executePayment('${reqId}', '${userId}', ${amount})" class="px-6 py-2 rounded-lg bg-green-600 hover:bg-green-500 text-white text-sm font-bold shadow-lg shadow-green-500/20">Confirmar Pago</button>
+                  </div>
+              </div>
+          `);
+      }
+
+      window.executePayment = async (reqId, userId, amount) => {
+          try {
+              document.getElementById('modal-body').innerHTML = '<div class="p-10 text-center"><i class="fas fa-circle-notch fa-spin text-3xl text-green-500"></i><p class="mt-4">Procesando...</p></div>';
+              
+              await updateDoc(doc(db, 'withdrawalRequests', reqId), { status: 'approved', processedAt: serverTimestamp() });
+              
+              const userRef = doc(db, `users/${userId}/profile/main`);
+              const snap = await getDoc(userRef);
+              if(snap.exists()) {
+                  const current = snap.data().referralStats?.totalWithdrawnUSD || 0;
+                  await updateDoc(userRef, { 'referralStats.totalWithdrawnUSD': current + amount });
+              }
+              closeModal();
+              loadAllData();
+              alert("✅ Pago registrado correctamente");
+          } catch(e) {
+              alert("Error: " + e.message);
+              closeModal();
+          }
+      };
+
+      // 2. Ver Stock
+      window.openStockModal = async (uid, email) => {
+          openModal(`<i class="fas fa-box-open text-yellow-500 mr-2"></i> Stock de ${email}`, 
+            '<div class="p-10 text-center"><i class="fas fa-circle-notch fa-spin text-3xl text-gray-500"></i></div>'
+          );
+          
+          try {
+              const stockSnap = await getDocs(collection(db, `users/${uid}/stock`));
+              if(stockSnap.empty) {
+                  document.getElementById('modal-body').innerHTML = '<div class="p-10 text-center text-gray-500">Inventario vacío.</div>';
+                  return;
+              }
+              
+              let html = `<div class="overflow-x-auto"><table class="w-full text-left text-xs text-gray-300"><thead class="bg-gray-800 text-gray-500 uppercase"><tr><th class="p-3">Producto</th><th class="p-3 text-center">Cant.</th><th class="p-3 text-right">Acción</th></tr></thead><tbody class="divide-y divide-gray-800">`;
+              
+              stockSnap.forEach(d => {
+                  const item = d.data();
+                  html += `<tr><td class="p-3 font-bold text-white">${item.model || item.category}<br><span class="text-gray-500 font-normal font-mono">${item.serialNumber||'-'}</span></td><td class="p-3 text-center font-bold">${item.quantity}</td><td class="p-3 text-right"><button onclick="deleteItem('${uid}','${d.id}')" class="text-red-400 hover:bg-red-500/10 px-2 py-1 rounded">Borrar</button></td></tr>`;
+              });
+              
+              document.getElementById('modal-body').innerHTML = html + "</tbody></table></div>";
+          } catch(e) { document.getElementById('modal-body').innerHTML = "Error cargando stock."; }
+      };
+
+      window.deleteItem = async (uid, itemId) => {
+          if(confirm("¿Borrar item?")) { await deleteDoc(doc(db, `users/${uid}/stock/${itemId}`)); alert("Borrado"); closeModal(); }
+      }
+
+      // 3. Editar Perfil
+      window.openProfileModal = (uid) => {
+          const u = allData.find(x => x.id === uid);
+          openModal(`Editar Perfil`, `
+              <form onsubmit="saveProfile(event, '${uid}')" class="space-y-4 max-w-sm mx-auto pt-4">
+                  <div><label class="text-xs font-bold text-gray-500 uppercase">Nombre Negocio</label><input id="edit-business" class="input-god mt-1" value="${u.businessName||''}"></div>
+                  <div class="grid grid-cols-2 gap-4">
+                      <div><label class="text-xs font-bold text-gray-500 uppercase">Rol</label><select id="edit-role" class="input-god mt-1"><option value="admin" ${u.role==='admin'?'selected':''}>Admin</option><option value="employee" ${u.role==='employee'?'selected':''}>Empleado</option></select></div>
+                      <div><label class="text-xs font-bold text-gray-500 uppercase">Estado</label><select id="edit-status" class="input-god mt-1"><option value="enabled" ${u.status!=='disabled'?'selected':''}>Activo</option><option value="disabled" ${u.status==='disabled'?'selected':''}>Ban</option></select></div>
+                  </div>
+                  <button class="w-full bg-blue-600 hover:bg-blue-500 text-white font-bold py-2 rounded-lg mt-4">Guardar Cambios</button>
+              </form>
+          `);
+      }
+      window.saveProfile = async (e, uid) => {
+          e.preventDefault();
+          await updateDoc(doc(db, `users/${uid}/profile/main`), {
+              businessName: document.getElementById('edit-business').value,
+              role: document.getElementById('edit-role').value,
+              status: document.getElementById('edit-status').value
+          });
+          closeModal(); loadAllData();
+      };
+
+      // 4. Suscripción
+      window.openSubModal = (uid) => {
+          const u = allData.find(x => x.id === uid);
+          openModal(`Suscripción`, `
+              <div class="text-center p-6">
+                  <div class="text-4xl mb-2">${['active','paid'].includes(u.subscriptionStatus) ? '✅' : '❌'}</div>
+                  <h3 class="text-xl font-bold text-white uppercase">${u.subscriptionStatus}</h3>
+                  <div class="grid grid-cols-2 gap-3 mt-8">
+                      <button onclick="setSub('${uid}','active')" class="bg-green-600/20 text-green-400 border border-green-600/50 py-2 rounded-lg font-bold text-xs hover:bg-green-600/30">Activar (Regalo)</button>
+                      <button onclick="setSub('${uid}','expired')" class="bg-red-600/20 text-red-400 border border-red-600/50 py-2 rounded-lg font-bold text-xs hover:bg-red-600/30">Revocar</button>
+                  </div>
+              </div>
+          `);
+      }
+      window.setSub = async (uid, status) => {
+          if(confirm("¿Cambiar estado?")) { await updateDoc(doc(db, `users/${uid}/profile/main`), { subscriptionStatus: status }); closeModal(); loadAllData(); }
+      };
+
+      window.nukeUser = () => alert("Deshabilitado por seguridad.");
+
+      // Utils
+      function fmtMoney(n) { return new Intl.NumberFormat('en-US', {style:'currency', currency:'USD'}).format(n); }
+      function openModal(title, bodyHTML) { 
+          document.getElementById('modal-title').innerHTML = title; 
+          if(bodyHTML) document.getElementById('modal-body').innerHTML = bodyHTML;
+          document.getElementById('god-modal').classList.add('open'); 
+      }
+      window.closeModal = () => document.getElementById('god-modal').classList.remove('open');
+
+      // Expose to window for inline onclicks
+      window.saveProfile = saveProfile; window.setSub = setSub; window.deleteItem = deleteItem;
+
+      // Tabs
+      document.querySelectorAll('#filter-tabs button').forEach(btn => {
+          btn.onclick = () => {
+              document.querySelectorAll('#filter-tabs button').forEach(b => { b.classList.remove('bg-gray-700', 'text-white', 'shadow'); b.classList.add('text-gray-400', 'hover:text-white'); });
+              btn.classList.remove('text-gray-400', 'hover:text-white'); btn.classList.add('bg-gray-700', 'text-white', 'shadow');
+              renderTable(btn.dataset.filter);
+          }
+      });
+    </script>
+  </body>
+</html>

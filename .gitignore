@@ -1,0 +1,27 @@
+# Sistema / editor
+.DS_Store
+.vscode/
+node_modules/
+.firebase/
+*.log
+
+# Secretos (NUNCA subir)
+.env
+**/.runtimeconfig.json
+**/serviceAccount*.json
+
+# Volcados / material interno que no se publica
+iFlow-App/code.txt
+iFlow-App/*.rtf
+iFlow-App/test.html
+
+# Copias antiguas en la raíz de iFlow-App: la fuente real es iFlow-App/public/
+iFlow-App/index.html
+iFlow-App/app.html
+iFlow-App/app.css
+iFlow-App/dolar.html
+iFlow-App/super_admin.html
+iFlow-App/manifest.json
+iFlow-App/sw.js
+iFlow-App/images/
+iFlow-App/js/

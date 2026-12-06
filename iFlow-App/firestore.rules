@@ -1,10 +1,106 @@
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
-    // Permite que un usuario autenticado lea y escriba solo sus propios datos
-    // en la colección 'users'.
-    match /users/{userId}/{documents=**} {
-      allow read, write: if request.auth.uid == userId;
+
+    // --- 1. DEFINICIÓN DEL MODO DIOS ---
+    // Reemplaza 'TU_UID_AQUI' con el UID que copiaste en el Paso 1
+    function isGod() {
+      return request.auth != null && request.auth.uid in ["381pwq4ecbXQFxBdKhb6jXOa96F2", "KLnZ4YLmfIbIUgq1yWNoIcaGgAv2"];
+    }
+
+    // --- 2. PERMISOS UNIVERSALES PARA DIOS ---
+    // Esta regla permite al Super Admin leer/escribir CUALQUIER documento
+    match /{document=**} {
+      allow read, write: if isGod();
+    }
+
+    // --- 3. REGLAS ESTÁNDAR (Para usuarios normales) ---
+    // (Mantienen la lógica de negocio para que la app funcione)
+
+    function isAdmin(userId) {
+      return exists(/databases/$(database)/documents/users/$(userId)/profile/main) &&
+             get(/databases/$(database)/documents/users/$(userId)/profile/main).data.role == 'admin';
+    }
+
+    // Campos de suscripción: solo los escriben las Cloud Functions (Admin SDK), nunca el cliente.
+    function subscriptionFields() {
+      return ['subscriptionStatus', 'trialStartedAt', 'trialEndsAt', 'mp_preapprovalId', 'lastSubscriptionCheck'];
+    }
+    function noSubscriptionChange() {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(subscriptionFields());
+    }
+    // Al crear un perfil el cliente solo puede dejar 'none' (admin nuevo) o 'inherited' (empleado).
+    function validNewSubscription() {
+      return request.resource.data.subscriptionStatus in ['none', 'inherited'] &&
+             !request.resource.data.keys().hasAny(['trialStartedAt', 'trialEndsAt', 'mp_preapprovalId', 'lastSubscriptionCheck']);
+    }
+
+    match /referralCodes/{code} {
+      allow read: if request.auth != null;
+      allow create: if request.auth != null;
+      // Dios ya tiene permiso arriba, no necesitamos repetirlo
+      allow update, delete: if false; 
+    }
+
+    match /users/{userId}/profile/{profileDocId} {
+      allow get: if request.auth != null && (
+        request.auth.uid == userId ||
+        (isAdmin(request.auth.uid) && resource.data.adminId == request.auth.uid) ||
+        (exists(/databases/$(database)/documents/users/$(request.auth.uid)/profile/main) && 
+         get(/databases/$(database)/documents/users/$(request.auth.uid)/profile/main).data.adminId == userId)
+      );
+      allow list: if request.auth != null;
+      allow create: if profileDocId == 'main' && request.auth != null && validNewSubscription() && (
+           request.auth.uid == userId ||
+           (isAdmin(request.auth.uid) && request.resource.data.adminId == request.auth.uid)
+      );
+      allow update: if profileDocId == 'main' && request.auth != null && noSubscriptionChange() && (
+        request.auth.uid == userId ||
+        (isAdmin(request.auth.uid) && resource.data.adminId == request.auth.uid) ||
+        (
+          !(resource.data.role is string) &&
+          request.resource.data.role == 'admin' &&
+          request.resource.data.adminId == userId
+        ) ||
+        (
+           request.resource.data.diff(resource.data).affectedKeys().hasOnly(['referralStats'])
+        )
+      );
+      allow delete: if profileDocId == 'main' && request.auth != null && (
+        request.auth.uid == userId ||
+        (isAdmin(request.auth.uid) && resource.data.adminId == request.auth.uid)
+      );
+    }
+
+    match /users/{userId}/config/dataSource {
+      allow get, delete: if request.auth != null &&
+        isAdmin(request.auth.uid) &&
+        get(/databases/$(database)/documents/users/$(userId)/profile/main).data.adminId == request.auth.uid;
+      allow create: if request.auth != null &&
+        isAdmin(request.auth.uid) &&
+        request.resource.data.adminId == request.auth.uid;
+    }
+
+    match /providers/{providerId} {
+      allow read: if request.auth != null;
+      allow write: if isAdmin(request.auth.uid);
+    }
+
+    match /users/{userId}/{collection}/{document=**} {
+      allow read, write: if request.auth != null &&
+        collection != 'profile' && collection != 'config' && (
+        request.auth.uid == userId ||
+        (exists(/databases/$(database)/documents/users/$(request.auth.uid)/profile/main) && 
+         get(/databases/$(database)/documents/users/$(request.auth.uid)/profile/main).data.adminId == userId)
+      );
+    }
+
+    // Reglas para retiro (Accesibles para el usuario y el Dios)
+    match /withdrawalRequests/{requestId} {
+      allow create: if request.auth != null && request.resource.data.userId == request.auth.uid;
+      allow read: if request.auth != null && (request.auth.uid == resource.data.userId || isAdmin(request.auth.uid));
+      // La escritura (aprobar) está cubierta por la regla global de isGod() o isAdmin si quisieras delegar
+      allow write: if isAdmin(request.auth.uid); 
     }
   }
 }

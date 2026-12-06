@@ -1,0 +1,23 @@
+{
+  "name": "iFlow: Gestión Pro",
+  "short_name": "iFlow",
+  "description": "Gestión de capital, stock, ventas y finanzas para tu negocio.",
+  "start_url": "./app.html",
+  "display": "standalone",
+  "background_color": "#f8f9fa",
+  "theme_color": "#16a34a",
+  "icons": [
+    {
+      "src": "/images/icon-192x192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "/images/icon-512x512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}
