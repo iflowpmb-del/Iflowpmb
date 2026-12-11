@@ -23,10 +23,11 @@ import {
 } from 'https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js';
 
 // --- ¡NUEVA IMPORTACIÓN DE APP! ---
-import { initializeApp } from 'https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js';
+import { initializeApp, deleteApp } from 'https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js';
 
 import {
   createUserWithEmailAndPassword,
+  deleteUser,
   signOut,
   getAuth, // <-- ¡NUEVA IMPORTACIÓN DE AUTH!
   // No necesitamos signInWithEmailAndPassword aquí si el admin reloguea manually
@@ -65,7 +66,7 @@ export async function renderEmpleadosSection(state) {
 
   // Comprobación de rol
   // Usar el estado actual puede ser más fiable que el appState si acaba de cambiar
-  const currentRole = state?.profile?.role || appState.profile?.role;
+  const currentRole = state.role;
   if (currentRole !== 'admin') {
     const section = document.getElementById('section-empleados');
     if (section) section.innerHTML = ''; // Limpiar si no es admin
@@ -206,6 +207,7 @@ async function handleAddEmployee(event) {
   }
 
   let employeeUid = null;
+  let saved = false;
   let tempAuth = null; 
   let tempApp = null; 
 
@@ -277,6 +279,7 @@ async function handleAddEmployee(event) {
 
     // 5. Ejecutar batch
     await batch.commit();
+    saved = true;
 
     // 6. Desloguear app temporal
     await signOut(tempAuth);
@@ -294,9 +297,13 @@ async function handleAddEmployee(event) {
       message = 'La contraseña es demasiado débil (mín. 6 caracteres).';
     }
 
-    if (employeeUid && !error.code?.startsWith('auth/')) {
-      message +=
-        '\n\nATENCIÓN: Cuenta creada, pero error al guardar perfil. Borra el usuario desde consola Firebase y reintenta.';
+    if (!saved && employeeUid && tempAuth?.currentUser?.uid === employeeUid) {
+      try {
+        const existing = await getDoc(doc(db, 'users', employeeUid, 'profile', 'main'));
+        if (!existing.exists()) await deleteUser(tempAuth.currentUser);
+      } catch {
+        message += ' Revisá el perfil del empleado antes de volver a crearlo.';
+      }
     }
 
     showModal(message, 'Error Crítico');
@@ -305,6 +312,7 @@ async function handleAddEmployee(event) {
       if (tempAuth && tempAuth.currentUser) await signOut(tempAuth);
     } catch (signOutError) {}
   } finally {
+    if (tempApp) await deleteApp(tempApp).catch(console.error);
     setGlobalLoading(false);
     if (submitButton) submitButton.disabled = false;
   }

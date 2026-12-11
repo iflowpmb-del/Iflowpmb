@@ -1,7 +1,8 @@
+import { paidUSD, money, readWallets } from '../business.js';
 import { appState, setState, DEFAULT_CATEGORIES, COLOR_MAP } from '../state.js';
 import { formatCurrency, escapeHTML } from './utils.js';
 import { showModal } from './modales.js';
-import { updateData } from '../api.js';
+import { updateData, can } from '../api.js';
 
 /**
  * Renderiza todas las sub-secciones de la pestaña de Inventario.
@@ -306,6 +307,32 @@ function renderStockSection(state) {
  * Renderiza el formulario para añadir un nuevo producto al stock.
  * CORRECCIÓN CRÍTICA: Combina categorías por defecto con las del usuario.
  */
+export function updatePurchaseSummary(state) {
+  const form = document.getElementById('stock-form-register');
+  const mode = form?.querySelector('#stock-entry-mode')?.value;
+  if (!form?.querySelector('#purchase-summary')) return;
+  const paying = ['paid', 'mixed'].includes(mode);
+  const owes = ['credit', 'mixed'].includes(mode);
+  const provider = form.querySelector('#stock-provider-reg').value;
+  const needsName = owes && (!provider || ['no-asignar', 'parte-de-pago'].includes(provider));
+  form.querySelector('#purchase-cajas').hidden = !paying;
+  form.querySelector('#purchase-provider-label').hidden = !needsName;
+  form.querySelector('#purchase-provider').required = needsName;
+  const summary = form.querySelector('#purchase-summary');
+  const total = money(Number(form.querySelector('#stock-cost-reg').value) *
+    Number(form.querySelector('#stock-quantity-reg').value));
+  try {
+    const payment = paying ? readWallets(form, '.purchase-payment') : {};
+    const paid = paidUSD(payment, state.exchangeRate);
+    const remaining = mode === 'initial' ? 0 : money(total - paid);
+    const usd = value => formatCurrency(value, 'USD');
+    summary.textContent = mode ? 'Costo total ' + usd(total) + ' · Sale de caja ' + usd(paid) +
+      ' · Pendiente ' + usd(remaining) : 'Indicá cómo ingresó la mercadería.';
+    if (mode === 'paid' && remaining !== 0) summary.textContent += ' · Completá el pago exacto.';
+    if (mode === 'mixed' && !(remaining > 0 && paid > 0)) summary.textContent += ' · Revisá el pago parcial.';
+  } catch (error) { summary.textContent = error.message; }
+}
+
 export function renderAddStockForm(state) {
   const form = document.getElementById('stock-form-register');
   if (!form) return;
@@ -430,10 +457,8 @@ export function renderAddStockForm(state) {
                 </select>
             </div>
             <div>
-                <label class="block text-sm font-medium text-gray-700 mb-1">N/S (Número de Serie) - <span class="text-xs text-gray-500">Para masivos: separar con comas o enter</span></label>
-                <textarea id="stock-serial-reg" class="form-textarea w-full py-2 px-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500 transition-colors font-mono text-sm" rows="2" placeholder="Ej: IMEI1, IMEI2, IMEI3...">${
-                  currentValues['stock-serial-reg'] || ''
-                }</textarea>
+                <label class="block text-sm font-medium text-gray-700 mb-1">Serie o IMEI <span class="text-xs text-gray-500">Una por equipo, separadas por comas o renglones</span></label>
+                <textarea id="stock-serial-reg" ${['iPhone','iPad','MacBook','Apple Watch'].includes(selectedCategoryName) ? 'required' : ''} class="form-textarea w-full py-2 px-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500 transition-colors font-mono text-sm" rows="2" placeholder="Ej: IMEI1, IMEI2, IMEI3...">${escapeHTML(currentValues['stock-serial-reg'] || '')}</textarea>
             </div>
         </div>
         <div class="border-t my-6"></div>
@@ -456,19 +481,19 @@ export function renderAddStockForm(state) {
                 <p class="text-xs text-gray-400">Se crearán N productos individuales.</p>
             </div>
             <div>
-                <label class="block text-sm font-medium text-gray-700 mb-1">Costo (USD)</label>
-                <input type="number" id="stock-cost-reg" class="form-input w-full py-2 px-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500 transition-colors" value="${
+                <label class="block text-sm font-medium text-gray-700 mb-1">Costo unitario (USD)</label>
+                <input type="number" min="0" step="0.01" id="stock-cost-reg" class="form-input w-full py-2 px-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500 transition-colors" value="${
                   currentValues['stock-cost-reg'] || ''
                 }" required>
             </div>
             <div>
                 <label class="block text-sm font-medium text-gray-700 mb-1">P. Venta Sugerido (USD)</label>
-                <input type="number" id="stock-price-reg" class="form-input w-full py-2 px-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500 transition-colors" value="${
+                <input type="number" min="0" step="0.01" id="stock-price-reg" class="form-input w-full py-2 px-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500 transition-colors" value="${
                   currentValues['stock-price-reg'] || ''
                 }">
             </div>
             <div>
-                <label class="block text-sm font-medium text-gray-700 mb-1">P. Financiera (%)</label>
+                <label class="block text-sm font-medium text-gray-700 mb-1">Costo financiero sugerido al vender (%)</label>
                 <input type="number" step="0.01" id="stock-finance-fee-reg" class="form-input w-full py-2 px-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500 transition-colors" value="${
                   currentValues['stock-finance-fee-reg'] || '0'
                 }">
@@ -486,11 +511,37 @@ export function renderAddStockForm(state) {
                 }</textarea>
             </div>
         </div>
+        <fieldset class="bg-green-50 border rounded-xl p-4 space-y-3">
+          <legend class="font-semibold px-1">Ingreso de mercadería</legend>
+          <select id="stock-entry-mode" class="form-select w-full p-2" required>
+            <option value="">Elegí el tipo de ingreso</option>
+            <option value="paid">Compra pagada</option>
+            <option value="mixed">Pago parcial y deuda con proveedor</option>
+            <option value="credit">Todo a deuda con proveedor</option>
+            <option value="initial">Stock inicial o ya contabilizado, sin mover caja</option>
+          </select>
+          <label id="purchase-provider-label" hidden>Nombre del proveedor
+            <input id="purchase-provider" class="form-input w-full p-2" type="text">
+          </label>
+          <div id="purchase-cajas" hidden>
+            <p class="text-sm mb-2">Pago total del lote por caja</p>
+            <div class="grid grid-cols-2 lg:grid-cols-4 gap-2">
+              ${Object.entries({usd:'USD', ars:'Efectivo ARS', mp:'Mercado Pago ARS', usdt:'USDT'}).map(([key, name]) =>
+                `<label class="text-sm">${name}<input type="number" min="0" step="0.01" id="purchase-${key}"
+                  class="purchase-payment form-input w-full p-2" data-wallet="${key}" placeholder="0"></label>`).join('')}
+            </div>
+          </div>
+          <p class="text-sm font-semibold" id="purchase-summary" aria-live="polite"></p>
+        </fieldset>
         <div class="flex justify-end mt-6 pt-4 border-t">
             <button type="submit" class="btn-primary py-2 px-6 bg-blue-600 hover:bg-blue-700 text-white font-medium rounded-lg transition-colors">Añadir a Stock</button>
         </div>
     `;
   form.innerHTML = formHTML;
+  for (const el of form.querySelectorAll('#stock-entry-mode, #purchase-provider, .purchase-payment')) {
+    if (currentValues[el.id] !== undefined) el.value = currentValues[el.id];
+  }
+  updatePurchaseSummary(state);
 
   if (autofillData) {
     setTimeout(() => {
@@ -566,7 +617,7 @@ export function generateAttributeInputHTML(
       )}" ${requiredAttr} ${isDisabled ? 'disabled' : ''}>`;
       break;
     case 'number':
-      inputHTML = `<input type="number" id="${inputId}" data-attr-id="${id}" data-attr-name="${name}" class="form-input w-full py-2 px-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500 transition-colors" value="${escapeHTML(
+      inputHTML = `<input type="number" ${id === 'battery' ? 'min="0" max="100" step="1"' : ''} id="${inputId}" data-attr-id="${id}" data-attr-name="${name}" class="form-input w-full py-2 px-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500 transition-colors" value="${escapeHTML(
         value
       )}" ${requiredAttr} ${isDisabled ? 'disabled' : ''}>`;
       break;
@@ -869,7 +920,7 @@ export function openEditStockModal(item, state, formValues = null) {
     `;
 
   const content = `
-        <form id="edit-stock-form" class="space-y-4" data-id="${item.id}">
+        <form id="edit-stock-form" data-revision="${item.revision || 0}" class="space-y-4" data-id="${item.id}">
             <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
                 <div>
                     <label class="block text-sm font-medium text-gray-700 mb-1">Categoría</label>
@@ -888,7 +939,8 @@ export function openEditStockModal(item, state, formValues = null) {
                     <label class="block text-sm font-medium text-gray-700 mb-1">N/S (Número de Serie)</label>
                     <input type="text" id="edit-stock-serial" class="form-input w-full py-2 px-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500 transition-colors" value="${escapeHTML(
                       currentValues['edit-stock-serial'] || ''
-                    )}" required>
+                    )}">
+                    ${item.quantity > 1 ? '<p class="text-sm">Al guardar una serie por unidad, separadas por comas, el lote se divide en equipos individuales.</p>' : ''}
                 </div>
             </div>
             <div class="border-t my-6"></div>
@@ -903,24 +955,24 @@ export function openEditStockModal(item, state, formValues = null) {
             <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
                 <div>
                     <label class="block text-sm font-medium text-gray-700 mb-1">Cantidad</label>
-                    <input type="number" id="edit-stock-quantity" class="form-input w-full py-2 px-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500 transition-colors" value="${
+                    <input type="number" id="edit-stock-quantity" readonly class="form-input w-full py-2 px-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500 transition-colors" value="${
                       currentValues['edit-stock-quantity'] || 1
                     }" min="0" required>
                 </div>
                 <div>
-                    <label class="block text-sm font-medium text-gray-700 mb-1">Costo (USD)</label>
-                    <input type="number" id="edit-stock-cost" class="form-input w-full py-2 px-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500 transition-colors" value="${
+                    <label class="block text-sm font-medium text-gray-700 mb-1">Costo unitario (USD)</label>
+                    <input type="number" min="0" step="0.01" id="edit-stock-cost" ${item.purchaseId || item.originSaleId ? 'readonly' : ''} class="form-input w-full py-2 px-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500 transition-colors" value="${
                       currentValues['edit-stock-cost'] || 0
                     }" required>
                 </div>
                 <div>
                     <label class="block text-sm font-medium text-gray-700 mb-1">P. Venta (USD)</label>
-                    <input type="number" id="edit-stock-price" class="form-input w-full py-2 px-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500 transition-colors" value="${
+                    <input type="number" min="0" step="0.01" id="edit-stock-price" class="form-input w-full py-2 px-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500 transition-colors" value="${
                       currentValues['edit-stock-price'] || 0
                     }">
                 </div>
                 <div>
-                    <label class="block text-sm font-medium text-gray-700 mb-1">P. Financiera (%)</label>
+                    <label class="block text-sm font-medium text-gray-700 mb-1">Costo financiero sugerido al vender (%)</label>
                     <input type="number" step="0.01" id="edit-stock-finance-fee" class="form-input w-full py-2 px-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500 transition-colors" value="${
                       currentValues['edit-stock-finance-fee'] || 0
                     }">
@@ -943,6 +995,9 @@ export function openEditStockModal(item, state, formValues = null) {
 
   const footer = `
         <button type="button" class="btn-secondary close-modal-btn px-4 py-2 bg-gray-600 hover:bg-gray-700 text-white rounded transition-colors">Cancelar</button>
+        ${item.purchaseId && can('canAccessCapital') && can('canAccessStock') && !item.revision ?
+          '<button type="button" class="void-purchase-btn btn-danger px-3 py-2" data-id="' + escapeHTML(item.id) +
+          '">Anular ingreso completo (' + item.lotSize + ')</button>' : ''}
         <button type="submit" form="edit-stock-form" class="btn-primary px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded transition-colors">Guardar Cambios</button>
     `;
   showModal(content, `Editar Producto`, footer);

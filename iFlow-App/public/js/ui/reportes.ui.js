@@ -1,3 +1,4 @@
+import { saleDay } from '../business.js';
 import { charts, appState } from '../state.js';
 import { formatCurrency, escapeHTML } from './utils.js';
 
@@ -173,9 +174,9 @@ export function renderIntelligentAnalysisSection(state) {
       break;
     case 'custom':
       startDate = analysisCustomStartDate
-        ? new Date(analysisCustomStartDate + 'T00:00:00Z')
+        ? new Date(analysisCustomStartDate + 'T00:00:00')
         : new Date(0);
-      endDate = analysisCustomEndDate ? new Date(analysisCustomEndDate + 'T23:59:59Z') : new Date();
+      endDate = analysisCustomEndDate ? new Date(analysisCustomEndDate + 'T23:59:59.999') : new Date();
       break;
     default:
       startDate = new Date(0);
@@ -184,12 +185,12 @@ export function renderIntelligentAnalysisSection(state) {
   }
 
   const salesInPeriod = sales.filter((s) => {
-    const saleDate = s.soldAt?.toDate() || new Date(s.saleDate + 'T12:00:00Z'); // Asegurar interpretación UTC
+    const saleDate = new Date(saleDay(s) + 'T12:00:00');
     return saleDate >= startDate && saleDate <= endDate;
   });
   const expensesInPeriod = dailyExpenses.filter((e) => {
     if (!e.date) return false;
-    const expenseDate = new Date(e.date + 'T12:00:00Z'); // Asegurar interpretación UTC
+    const expenseDate = new Date(e.date + 'T12:00:00'); // Asegurar interpretación UTC
     return expenseDate >= startDate && expenseDate <= endDate;
   });
   // Filtrar stock no necesita fecha, se usa el estado actual
@@ -223,7 +224,7 @@ export function renderIntelligentAnalysisSection(state) {
               data[key] = { revenue: 0, units: 0, cost: 0, commission: 0, financeFee: 0 }; // NUEVO: financeFee
 
             const itemCount = sale.items.length || 1; // Para prorratear gastos
-            data[key].revenue += item.salePrice || 0;
+            data[key].revenue += (item.salePrice || 0) - (sale.discount || 0) / itemCount;
             data[key].units++;
             data[key].cost += item.phoneCost || 0;
             data[key].commission += (sale.commissionUSD || 0) / itemCount;
@@ -251,9 +252,7 @@ export function renderIntelligentAnalysisSection(state) {
               metricValue = netProfit;
               break; // Ganancia neta ahora incluye costo financiero
             case 'margin':
-              // MODIFICADO: Calcular margen sobre costo usando ganancia neta
-              metricValue =
-                values.cost > 0 ? (netProfit / values.cost) * 100 : netProfit > 0 ? Infinity : 0; // Manejar costo cero
+            metricValue = values.revenue > 0 ? (netProfit / values.revenue) * 100 : 0;
               break;
             default:
               metricValue = 0; // Fallback
@@ -281,7 +280,7 @@ export function renderIntelligentAnalysisSection(state) {
               key = 'General';
           }
           if (!invData[key]) invData[key] = { costValue: 0, units: 0, totalAge: 0, countForAge: 0 };
-          const quantity = item.quantity || 1;
+          const quantity = item.quantity ?? 1;
           invData[key].costValue += (item.phoneCost || 0) * quantity;
           invData[key].units += quantity;
           if (item.createdAt?.toDate) {
@@ -327,7 +326,7 @@ export function renderIntelligentAnalysisSection(state) {
           );
           const saleNetProfit =
             saleGrossProfit - (sale.commissionUSD || 0) - (sale.financeFeeUSD || 0);
-          clientData[id].profit += saleNetProfit;
+          clientData[id].profit += saleNetProfit - (sale.discount || 0);
         });
 
         results = Object.values(clientData).map((c) => {
@@ -501,10 +500,10 @@ function renderDashboardSection(state) {
       break;
     case 'custom':
       startDate = dashboardCustomStartDate
-        ? new Date(dashboardCustomStartDate + 'T00:00:00Z')
+        ? new Date(dashboardCustomStartDate + 'T00:00:00')
         : new Date(0);
       endDate = dashboardCustomEndDate
-        ? new Date(dashboardCustomEndDate + 'T23:59:59Z')
+        ? new Date(dashboardCustomEndDate + 'T23:59:59.999')
         : new Date();
       break;
     default:
@@ -514,12 +513,12 @@ function renderDashboardSection(state) {
   }
 
   const salesInPeriod = activeSales.filter((s) => {
-    const saleDate = s.soldAt?.toDate() || new Date(s.saleDate + 'T12:00:00Z'); // Asegurar UTC
+    const saleDate = new Date(saleDay(s) + 'T12:00:00');
     return saleDate >= startDate && saleDate <= endDate;
   });
   const dailyExpensesInPeriod = dailyExpenses.filter((e) => {
     if (!e.date) return false;
-    const expenseDate = new Date(e.date + 'T12:00:00Z'); // Asegurar UTC
+    const expenseDate = new Date(e.date + 'T12:00:00'); // Asegurar UTC
     return expenseDate >= startDate && expenseDate <= endDate;
   });
 
@@ -636,7 +635,7 @@ function renderPerformanceChart(salesInPeriod, dailyExpensesInPeriod, startDate,
 
   // Agrupar ventas
   salesInPeriod.forEach((sale) => {
-    const saleDate = sale.soldAt?.toDate() || new Date(sale.saleDate + 'T12:00:00Z');
+    const saleDate = new Date(saleDay(sale) + 'T12:00:00');
     const key = getGroupKey(saleDate);
     if (groupedData[key]) {
       const itemsCost = (sale.items || []).reduce((sum, i) => sum + (i.phoneCost || 0), 0);
@@ -649,7 +648,7 @@ function renderPerformanceChart(salesInPeriod, dailyExpensesInPeriod, startDate,
   });
   // Agrupar gastos diarios
   dailyExpensesInPeriod.forEach((expense) => {
-    const expenseDate = new Date(expense.date + 'T12:00:00Z');
+    const expenseDate = new Date(expense.date + 'T12:00:00');
     const key = getGroupKey(expenseDate);
     if (groupedData[key]) {
       groupedData[key].expenses += expense.amountUSD || 0;
@@ -812,7 +811,7 @@ function renderNetProfitCategoryChart(salesInPeriod) {
       // MODIFICADO: Restar comisión y costo financiero prorrateados
       const itemCommission = (sale.commissionUSD || 0) / itemCount;
       const itemFinanceFee = (sale.financeFeeUSD || 0) / itemCount;
-      const itemNetProfit = itemGrossProfit - itemCommission - itemFinanceFee;
+      const itemNetProfit = itemGrossProfit - itemCommission - itemFinanceFee - (sale.discount || 0) / itemCount;
       profitsByCat[category] += itemNetProfit;
     });
   });
