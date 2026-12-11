@@ -294,3 +294,37 @@ if (PAYMENTS) exports.mpWebhook = onRequest({ secrets: [MP_ACCESS_TOKEN, MP_WEBH
     return res.status(500).send('Error');
   }
 });
+
+const { recordOperation, access } = require('./operations');
+
+exports.recordOperation = onCall(async request => {
+  const { uid } = requireAuth(request);
+  return recordOperation(db, uid, request.data);
+});
+
+// Sales-only staff can pick a device without downloading purchase costs.
+exports.salesCatalog = onCall(async request => {
+  const { uid } = requireAuth(request);
+  return db.runTransaction(async tx => {
+    const { business, can } = await access(tx, db, uid);
+    if (!can('canAccessSales')) throw new HttpsError('permission-denied', 'Sin permiso de ventas.');
+    const [stock, reservations] = await Promise.all(
+      ['stock', 'reservations'].map(name => tx.get(business.collection(name)))
+    );
+    function device(item = {}) {
+      const { model, category, attributes, serialNumber, suggestedSalePrice, quantity, status, revision } = item;
+      return { model: model || '', category: category || '', attributes: attributes || {},
+        serialNumber: serialNumber || '', financeFeePercent: item.financeFeePercent || 0,
+        suggestedSalePrice: suggestedSalePrice || 0,
+        quantity: quantity ?? 1, status: status || 'disponible', revision: revision || 0 };
+    }
+    return {
+      stock: stock.docs.map(doc => ({ id: doc.id, ...device(doc.data()) })),
+      reservations: reservations.docs.filter(doc => (doc.data().status || 'active') === 'active')
+        .map(doc => {
+          const row = doc.data();
+          return { ...row, id: doc.id, createdAt: null, item: { ...device(row.item), id: row.itemId || row.item?.id || null } };
+        }),
+    };
+  });
+});
