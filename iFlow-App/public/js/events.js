@@ -1,8 +1,6 @@
-// =================================================================================
-// ARCHIVO DE MANEJO DE EVENTOS
-// =================================================================================
-
-// --- IMPORTACIONES DIRECTAS DESDE LOS MÓDULOS DE ORIGEN ---
+import { readWallets, money, localDay, saleAmounts, fixedBalance } from './business.js';
+import { escapeHTML } from './ui/utils.js';
+import { recordOperation, can } from './api.js';
 import { switchTab, switchSubTab, switchDebtView } from './ui.js';
 import { showModal, openConfirmModal, openPaymentModal } from './ui/modales.js';
 import { formatCurrency } from './ui/utils.js';
@@ -17,7 +15,7 @@ import {
   openEditSalespersonModal,
 } from './ui/ventas.ui.js';
 import {
-  renderAddStockForm,
+  renderAddStockForm, updatePurchaseSummary, generateAttributeInputHTML,
   openEditStockModal,
   showItemDetailsModal,
   openEditAttributeModal,
@@ -36,7 +34,7 @@ import {
 import { renderIntelligentAnalysisSection } from './ui/reportes.ui.js';
 import { openAddProviderModal, openEditProviderModal } from './ui/proveedores.ui.js';
 import { appState, setState, WALLET_CONFIG, DEFAULT_CATEGORIES } from './state.js';
-import { addData, deleteFromDb, updateData, setData, runBatch } from './api.js';
+import { addData, deleteFromDb, updateData, setData } from './api.js';
 import { startCheckout } from './subscription.js';
 import {
   handleLogin,
@@ -45,60 +43,28 @@ import {
   handlePasswordReset,
   openChangePasswordModal,
 } from './auth.js';
-import {
-  serverTimestamp,
-  doc,
-  collection,
-  Timestamp,
-} from 'https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js';
+import { serverTimestamp } from 'https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js';
 import {
   signOut,
   updatePassword,
   EmailAuthProvider,
   reauthenticateWithCredential,
-  getAuth,
-  createUserWithEmailAndPassword,
 } from 'https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js';
-import { auth, db } from './firebase-config.js';
+import { auth } from './firebase-config.js';
 import { showCanjeFormModal, renderPlanCanjeSection } from './ui/plancanje.ui.js';
-import { renderEmpleadosSection } from './ui/empleados.ui.js';
-import { firebaseConfig } from './firebase-config.js'; // Importar la configuración de Firebase
-import { initializeApp } from 'https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js';
-
 // Variable para el temporizador del ajuste del dólar (debounce)
 let dolarOffsetTimer;
 
-// =================================================================================
-// FUNCIONES DE LÓGICA (HELPERS)
-// =================================================================================
-
-async function logCapitalState(reason) {
+async function submitMovement(type, data, message) {
+  if (appState.isGlobalLoading) return;
+  setGlobalLoading(true);
   try {
-    setTimeout(async () => {
-      const { stock, capital, debts, exchangeRate } = appState;
-      if (!stock || !capital || !debts) {
-        console.warn('No se pudo registrar el historial de capital: datos incompletos.');
-        return;
-      }
-
-      const stockValueUSD = stock.reduce(
-        (sum, item) => sum + (item.phoneCost || 0) * (item.quantity || 1),
-        0
-      );
-      const totalDebtUSD = debts.reduce((sum, debt) => sum + (debt.amount || 0), 0);
-      const arsWalletsUSD = ((capital.ars || 0) + (capital.mp || 0)) / exchangeRate;
-      const usdWallets = (capital.usd || 0) + (capital.usdt || 0);
-      const totalCapital =
-        arsWalletsUSD + usdWallets + stockValueUSD + (capital.clientDebt || 0) - totalDebtUSD;
-      const historyEntry = {
-        totalCapital: totalCapital,
-        reason: reason,
-        timestamp: serverTimestamp(),
-      };
-      await addData('capital_history', historyEntry);
-    }, 100);
+    await recordOperation(type, data, type + ':' + data.targetId);
+    showModal(message);
   } catch (error) {
-    console.error('Error al registrar el estado del capital:', error);
+    showModal(escapeHTML(error.message), 'Operación pendiente');
+  } finally {
+    setGlobalLoading(false);
   }
 }
 
@@ -126,7 +92,7 @@ export function setGlobalLoading(isLoading, button = null, loadingText = 'Guarda
 }
 
 function handleManualDelete(collectionName, docId, entityName) {
-  const message = `Esta acción eliminará ${entityName} de la lista. Recuerda que debes revertir o ajustar manualmente cualquier cambio de capital asociado. ¿Deseas continuar?`;
+  const message = '¿Eliminar ' + entityName + ' de la lista? Se conservarán los pagos ya registrados.';
   openConfirmModal(message, async () => {
     setGlobalLoading(true);
     try {
@@ -144,164 +110,16 @@ async function handleProcessPayment(form) {
   const button = form.querySelector('button[type="submit"]');
   setGlobalLoading(true, button, 'Procesando...');
   try {
-    const { paymentType, targetId, totalAmount, expenseData: expenseDataJSON } = form.dataset;
-    const totalAmountDue = parseFloat(totalAmount);
-    const { capital, exchangeRate, user, dailyExpenses, fixedExpenses } = appState;
-
-    const paymentInputs = form.querySelectorAll('.payment-input-modal');
-    const paymentBreakdownOriginal = {};
-    let totalPaidInUSD = 0;
-
-    paymentInputs.forEach((input) => {
-      const value = parseFloat(input.value) || 0;
-      if (value > 0) {
-        const walletType = input.dataset.wallet;
-        paymentBreakdownOriginal[walletType] = value;
-        const isArs = walletType === 'ars' || walletType === 'mp';
-        totalPaidInUSD += isArs ? value / exchangeRate : value;
-      }
-    });
-    if (totalPaidInUSD <= 0) {
-      throw new Error('Debes ingresar un monto a pagar.');
+    const { paymentType, targetId, expenseData } = form.dataset;
+    const payment = readWallets(form, '.payment-input-modal');
+    const payload = { targetId, payment };
+    if (expenseData) payload.expense = JSON.parse(expenseData);
+    await recordOperation(paymentType, payload, paymentType + ':' + targetId);
+    if (paymentType === 'payDailyExpense') {
+      document.getElementById('daily-expense-form-register')?.reset();
+      const date = document.getElementById('daily-expense-date-reg');
+      if (date) date.value = localDay();
     }
-
-    if (totalPaidInUSD > totalAmountDue + 0.01) {
-      throw new Error('El monto pagado no puede ser mayor que el total adeudado.');
-    }
-
-    await runBatch(async (batch, db, userId) => {
-      const capitalRef = doc(db, `users/${userId}/capital`, 'summary');
-      const capitalUpdates = {};
-
-      const basePaymentRecord = {
-        userId: user.uid,
-        amountUSD: totalPaidInUSD,
-        breakdown: paymentBreakdownOriginal,
-        createdAt: serverTimestamp(),
-        exchangeRateAtPayment: exchangeRate,
-      };
-
-      switch (paymentType) {
-        case 'settleClientDebt': {
-          const saleRef = doc(db, `users/${userId}/sales`, targetId);
-          const sale = appState.sales.find((s) => s.id === targetId);
-          const currentSettled = sale.debtSettled || 0;
-          const newSettledAmount = currentSettled + totalPaidInUSD;
-
-          batch.update(saleRef, { debtSettled: newSettledAmount });
-
-          const paymentRecordRef = doc(
-            collection(db, `users/${userId}/sales/${targetId}/payments`)
-          );
-          batch.set(paymentRecordRef, basePaymentRecord);
-
-          for (const walletType in paymentBreakdownOriginal) {
-            const paymentValue = paymentBreakdownOriginal[walletType];
-            capitalUpdates[walletType] = (capital[walletType] || 0) + paymentValue;
-          } // Se resta el monto pagado del total de deudas de clientes.
-          capitalUpdates.clientDebt = (capital.clientDebt || 0) - totalPaidInUSD;
-          batch.update(capitalRef, capitalUpdates);
-          break;
-        }
-
-        case 'settleProviderDebt': {
-          const debtRef = doc(db, `users/${userId}/debts`, targetId);
-          const debt = appState.debts.find((d) => d.id === targetId);
-          const newAmount = debt.amount - totalPaidInUSD;
-          if (newAmount < 0.01) {
-            batch.update(debtRef, {
-              amount: 0,
-              status: 'saldada',
-              settledAt: serverTimestamp(),
-            });
-          } else {
-            batch.update(debtRef, { amount: newAmount });
-          }
-
-          const paymentRecordRef = doc(
-            collection(db, `users/${userId}/debts/${targetId}/payments`)
-          );
-          batch.set(paymentRecordRef, basePaymentRecord);
-          for (const walletType in paymentBreakdownOriginal) {
-            const paymentValue = paymentBreakdownOriginal[walletType];
-            capitalUpdates[walletType] = (capital[walletType] || 0) - paymentValue;
-          }
-          batch.update(capitalRef, capitalUpdates);
-          break;
-        }
-
-        case 'payFixedExpense': {
-          const expense = fixedExpenses.find((exp) => exp.id === targetId);
-          if (!expense) throw new Error('Gasto fijo no encontrado.');
-
-          const currentMonthID = `${new Date().getFullYear()}-${String(
-            new Date().getMonth() + 1
-          ).padStart(2, '0')}`; // 1. Registrar el pago como un gasto diario para el historial general
-
-          const dailyExpenseRef = doc(collection(db, `users/${userId}/daily_expenses`));
-          batch.set(dailyExpenseRef, {
-            amountUSD: totalPaidInUSD,
-            date: new Date().toISOString().split('T')[0],
-            description: `Pago de gasto fijo: ${expense.description}`,
-            isFixedPayment: true,
-            paidFromBreakdown: paymentBreakdownOriginal,
-            createdAt: serverTimestamp(),
-            exchangeRateAtPayment: exchangeRate,
-            originalAmount: expense.amount,
-            originalCurrency: expense.currency,
-            fixedExpenseParentId: targetId, // Vínculo con el gasto fijo padre
-          }); // 2. Actualizar las billeteras
-
-          for (const walletType in paymentBreakdownOriginal) {
-            const paymentValue = paymentBreakdownOriginal[walletType];
-            capitalUpdates[walletType] = (capital[walletType] || 0) - paymentValue;
-          }
-          batch.update(capitalRef, capitalUpdates); // 3. Verificar si el gasto del mes ya se completó con este pago
-
-          const expenseTotalInUSD =
-            expense.currency === 'ARS' ? expense.amount / exchangeRate : expense.amount;
-
-          const paymentsThisMonth = dailyExpenses.filter(
-            (p) => p.fixedExpenseParentId === targetId && p.date.startsWith(currentMonthID)
-          );
-          const totalPaidBeforeThis = paymentsThisMonth.reduce((sum, p) => sum + p.amountUSD, 0);
-          const newTotalPaid = totalPaidBeforeThis + totalPaidInUSD;
-
-          if (newTotalPaid >= expenseTotalInUSD - 0.01) {
-            const fixedExpenseRef = doc(db, `users/${userId}/fixed_expenses`, targetId);
-            batch.update(fixedExpenseRef, { lastPaidMonth: currentMonthID });
-          }
-          break;
-        }
-
-        case 'payDailyExpense': {
-          const expenseData = JSON.parse(expenseDataJSON);
-          if (Math.abs(totalPaidInUSD - expenseData.amountUSD) > 0.01) {
-            throw new Error('El monto pagado para el gasto diario debe ser exacto.');
-          }
-
-          const dailyExpenseRef = doc(collection(db, `users/${userId}/daily_expenses`));
-          batch.set(dailyExpenseRef, {
-            ...expenseData,
-            isFixedPayment: false,
-            paidFromBreakdown: paymentBreakdownOriginal,
-            createdAt: serverTimestamp(),
-            exchangeRateAtPayment: exchangeRate,
-            originalAmount: expenseData.originalAmount,
-            originalCurrency: expenseData.originalCurrency,
-          });
-          for (const walletType in paymentBreakdownOriginal) {
-            const paymentValue = paymentBreakdownOriginal[walletType];
-            capitalUpdates[walletType] = (capital[walletType] || 0) - paymentValue;
-          }
-          batch.update(capitalRef, capitalUpdates);
-          break;
-        }
-      }
-    });
-
-    await logCapitalState(`Procesado pago de tipo: ${paymentType}`);
-    document.getElementById('modal-container').innerHTML = '';
     showModal('Pago registrado con éxito.');
   } catch (error) {
     console.error('Error al procesar el pago:', error);
@@ -318,18 +136,10 @@ async function handlePayFixedExpense(expenseId) {
     return showModal('No se pudo encontrar el gasto fijo seleccionado.', 'Error');
   }
 
-  const amountInUSD = expense.currency === 'ARS' ? expense.amount / exchangeRate : expense.amount;
-  const currentMonthID = `${new Date().getFullYear()}-${String(new Date().getMonth() + 1).padStart(
-    2,
-    '0'
-  )}`; // Filtrar los pagos ya realizados para este gasto en el mes actual
-
-  const paymentsThisMonth = dailyExpenses.filter(
-    (p) => p.fixedExpenseParentId === expenseId && p.date.startsWith(currentMonthID)
-  );
-
-  const totalPaidThisMonth = paymentsThisMonth.reduce((sum, p) => sum + p.amountUSD, 0);
-  const remainingAmount = amountInUSD - totalPaidThisMonth;
+  const period = localDay().slice(0, 7);
+  const remainingAmount = fixedBalance(expense, dailyExpenses, exchangeRate, period);
+  const pesos = expense.currency === 'ARS'
+    ? fixedBalance(expense, dailyExpenses, 1, period) : null;
 
   if (remainingAmount < 0.01) {
     return showModal('Este gasto ya ha sido cubierto para el mes actual.', 'Información');
@@ -338,7 +148,7 @@ async function handlePayFixedExpense(expenseId) {
   openPaymentModal({
     paymentType: 'payFixedExpense',
     targetId: expense.id,
-    totalAmount: remainingAmount,
+    totalAmount: remainingAmount, originalARS: pesos,
     entityName: `Gasto Fijo: ${expense.description}`,
     allowPartial: true, // Permitir pagos parciales
   });
@@ -353,7 +163,7 @@ function handleSettleProviderDebt(debtId) {
       totalAmount: debt.amount,
       entityName: `Deuda a ${debt.debtorName}`,
       allowPartial: true,
-      paymentHistoryCollection: `users/${appState.user.uid}/debts/${debtId}/payments`,
+      paymentHistoryCollection: `users/${appState.adminId}/debts/${debtId}/payments`,
     });
   } else {
     showModal('No se pudo encontrar la deuda seleccionada.', 'Error');
@@ -369,7 +179,7 @@ function handleSettleClientDebt(saleId, balance) {
       totalAmount: balance,
       entityName: `Deuda de ${sale.customerName}`,
       allowPartial: true,
-      paymentHistoryCollection: `users/${appState.user.uid}/sales/${saleId}/payments`,
+      paymentHistoryCollection: `users/${appState.adminId}/sales/${saleId}/payments`,
     });
   } else {
     showModal('No se pudo encontrar la venta asociada a la deuda.', 'Error');
@@ -394,7 +204,7 @@ function handleAddDailyExpense(form) {
   openPaymentModal({
     paymentType: 'payDailyExpense',
     targetId: null,
-    totalAmount: expenseData.amountUSD,
+    totalAmount: expenseData.amountUSD, originalARS: currency === 'ARS' ? amount : null,
     entityName: `Gasto: ${expenseData.description}`,
     allowPartial: false,
     expenseData: expenseData,
@@ -406,14 +216,15 @@ async function handleAdjustCapital(form, reason) {
   const button = document.querySelector(`button[type="submit"][form="${form.id}"]`);
   setGlobalLoading(true, button);
   try {
-    const capitalData = {};
-    const inputs = form.querySelectorAll('input[type="number"]');
-    inputs.forEach((input) => {
+    const balances = {};
+    const previous = {};
+    for (const input of form.querySelectorAll('input[type="number"]')) {
       const key = input.id.replace('adjust-', '');
-      capitalData[key] = parseFloat(input.value) || 0;
-    });
-    await setData('capital', 'summary', capitalData);
-    await logCapitalState(`Ajuste Manual: ${reason}`);
+      if (Number(input.value) === Number(input.defaultValue)) continue;
+      balances[key] = Number(input.value);
+      previous[key] = Number(input.defaultValue);
+    }
+    await recordOperation('adjust', { balances, previous, reason });
     document.getElementById('modal-container').innerHTML = '';
     showModal('Saldos de capital actualizados con éxito.');
   } catch (error) {
@@ -430,52 +241,9 @@ async function handleAnnulSale(saleId) {
     return showModal('No se pudo encontrar la venta para anular.', 'Error');
   }
 
-  const message = `¿Estás seguro de que quieres anular esta venta?<br><br>
-        - La <strong>cantidad de cada producto vendido</strong> será devuelta al stock. Si era un item único o de encargo no se creará nuevo stock. <br><br>
-        <strong>Importante:</strong> Esta acción <strong>NO</strong> ajustará tus billeteras automáticamente. Deberás restar los ingresos de esta venta manualmente. <br><br>
-        El producto recibido como canje (si hubo) <strong>NO</strong> se eliminará del stock.<br><br>
-        Esta acción no se puede deshacer.`;
-  openConfirmModal(message, async () => {
-    setGlobalLoading(true);
-    try {
-      await runBatch((batch, db, userId) => {
-        if (sale.items && sale.items.length > 0) {
-          sale.items.forEach((item) => {
-            // SOLO si el producto proviene del stock (tiene un ID)
-            if (item.id && !item.isCustomItem) {
-              const stockItemRef = doc(db, `users/${userId}/stock`, item.id);
-              const originalStockItem = appState.stock.find((s) => s.id === item.id);
-
-              if (originalStockItem) {
-                const newQuantity = (originalStockItem.quantity || 0) + 1;
-                batch.update(stockItemRef, { quantity: newQuantity, status: 'disponible' });
-              } else {
-                // Si ya se eliminó de stock (no debería pasar si quantity > 1), se recrea como stock=1
-                const { salePrice, ...stockItemData } = item;
-                stockItemData.createdAt = serverTimestamp();
-                stockItemData.quantity = 1;
-                stockItemData.status = 'disponible';
-                batch.set(stockItemRef, stockItemData);
-              }
-            }
-          });
-        }
-
-        const saleRef = doc(db, `users/${userId}/sales`, saleId);
-        batch.delete(saleRef);
-      });
-      await logCapitalState(`Venta anulada a ${sale.customerName}`);
-      showModal(
-        'Venta anulada con éxito. Los productos han sido devueltos al stock. Recuerda ajustar el capital manualmente.',
-        'Éxito'
-      );
-    } catch (error) {
-      console.error('Error al anular la venta:', error);
-      showModal(`Ocurrió un error al anular la venta: ${error.message}`, 'Error');
-    } finally {
-      setGlobalLoading(false);
-    }
-  });
+  const message = '¿Anular la venta de ' + escapeHTML(sale.customerName) +
+    '? Se restaurará el stock y se revertirán las cajas, las señas, los cobros posteriores, el canje y la deuda. Confirmá solo si también se devolvieron esos importes y equipos.';
+  openConfirmModal(message, () => submitMovement('voidSale', { targetId: saleId }, 'Venta anulada y saldos actualizados.'));
 }
 
 async function handleFinalizeSaleFromReservation(reservationId) {
@@ -487,28 +255,23 @@ async function handleFinalizeSaleFromReservation(reservationId) {
     return;
   }
 
-  const saleClient = clients.find((c) => c.id === reservation.clientId);
-  const saleItem = { ...reservation.item };
-
-  if (!saleClient || !saleItem) {
-    showModal('No se pudo encontrar el cliente o el producto de la reserva.', 'Error');
-    return;
-  }
-
-  let notes = reservation.notes || '';
-  if (reservation.hasDeposit && reservation.depositAmountUSD > 0) {
-    const depositNote = `\n\n--- Reserva Previa ---\nSeña recibida: ${formatCurrency(
-      reservation.depositAmountUSD,
-      'USD'
-    )}. Este monto NO se descuenta automáticamente, ajústelo en los métodos de pago.`;
-    notes += depositNote;
-  }
+  const saleClient = clients.find(c => c.id === reservation.clientId);
+  if (!saleClient && reservation.clientId) return showModal('El cliente de la reserva no está disponible.');
+  const saleItem = reservation.isCustomItem ? reservation.item :
+    appState.stock.find(item => item.id === (reservation.itemId || reservation.item?.id));
+  if (!saleItem) return showModal('No se encontró el equipo reservado.');
+  const form = document.getElementById('sale-form');
+  form.reset();
+  toggleTradeInDetails();
+  document.getElementById('notes').value = reservation.notes || '';
+  document.getElementById('finance-fee-percent').value = saleItem.financeFeePercent || 0;
+  document.getElementById('sale-date').value = localDay();
 
   setState({
     sale: {
       clientSearchTerm: '',
       stockSearchTerm: '',
-      selectedClient: saleClient,
+      selectedClient: saleClient || null,
       items: [
         {
           ...saleItem,
@@ -522,7 +285,7 @@ async function handleFinalizeSaleFromReservation(reservationId) {
       financeFeePercent: 0, // Reset
       salespersonId: null,
       commissionUSD: 0,
-      notes: notes.trim(),
+      depositUSD: reservation.depositAmountUSD || 0,
       reservationId: reservationId,
     },
   });
@@ -578,6 +341,7 @@ function getStockItemDataFromForm(formElement, formSuffix) {
           `#stock-price-${formSuffix}, #edit-stock-price, #trade-in-sug-price`
         )?.value
       ) || 0,
+    financeFeePercent: Number(formElement.querySelector('#stock-finance-fee-reg, #edit-stock-finance-fee')?.value || 0),
     quantity:
       parseInt(
         formElement.querySelector(`#stock-quantity-${formSuffix}, #edit-stock-quantity`)?.value,
@@ -615,17 +379,19 @@ async function saveStockItem(form, docId = null) {
 
     if (isEditing) {
       if (!docId) throw new Error('No se proporcionó un ID de documento para la actualización.');
-      await updateData('stock', docId, stockItemData);
-      await logCapitalState(`Edición de stock: ${stockItemData.model}`);
+      await recordOperation('editStock', { targetId: docId, item: stockItemData,
+        revision: Number(form.dataset.revision || 0) }, 'editStock:' + docId);
       document.getElementById('modal-container').innerHTML = '';
       showModal('Producto actualizado con éxito.');
     } else {
-      stockItemData.createdAt = serverTimestamp();
-      await addData('stock', stockItemData);
-      await logCapitalState(`Nuevo stock: ${stockItemData.model}`);
-      showModal('Producto añadido al stock con éxito.');
-      form.reset();
+      const mode = form.querySelector('#stock-entry-mode').value;
+      const payment = ['paid', 'mixed'].includes(mode) ? readWallets(form, '.purchase-payment') : {};
+      const provider = form.querySelector('#purchase-provider').value.trim();
+      await recordOperation('receiveStock', { item: stockItemData, mode, payment, provider });
+      form.replaceChildren();
+      setState({ addStockForm: { productSearchTerm: '', autofillData: null } });
       renderAddStockForm(appState);
+      showModal('Ingreso registrado. Revisá los equipos en Stock.');
     }
   } catch (error) {
     console.error('Error al guardar en stock:', error);
@@ -686,12 +452,9 @@ async function handleAddDebt(form) {
     const newDebt = {
       debtorName: form.querySelector('#debtor-name').value.trim(),
       description: form.querySelector('#debt-desc').value.trim(),
-      amount: amountInUSD,
-      createdAt: serverTimestamp(),
-      status: 'pendiente',
+      amount: money(amountInUSD),
     };
-    await addData('debts', newDebt);
-    await logCapitalState(`Nueva deuda a ${newDebt.debtorName}`);
+    await recordOperation('createDebt', newDebt);
     showModal('Deuda a proveedor añadida con éxito.');
     form.reset();
     document.getElementById('add-debt-form-container').classList.add('hidden');
@@ -711,63 +474,14 @@ async function handleModalClient(form) {
       createdAt: serverTimestamp(),
     };
     const docRef = await addData('clients', newClient);
-    setState({ sale: { selectedClient: { id: docRef.id, ...newClient }, clientSearchTerm: '' } });
-    document.getElementById('modal-container').innerHTML = '';
-    showModal('Cliente creado y seleccionado para la venta.');
-  } finally {
-    setGlobalLoading(false, button);
-  }
-}
-
-async function handleModalStock(form) {
-  const button = document.querySelector(`button[type="submit"][form="${form.id}"]`);
-  setGlobalLoading(true, button);
-  try {
-    const attributes = {};
-    form.querySelectorAll('[id^="attr_"]').forEach((input) => {
-      const attrName = input.dataset.attrName;
-      let value;
-      if (input.type === 'checkbox') {
-        value = input.checked;
-      } else {
-        value = input.value.trim();
-      }
-      if (value !== '' && value !== null) {
-        attributes[attrName] = value;
-      }
-    });
-    const newStockItemData = {
-      category: form.querySelector('#stock-category-modal').value,
-      model: form.querySelector('#stock-model-modal').value.trim(),
-      serialNumber: form.querySelector('#stock-serial-modal').value.trim().toUpperCase(),
-      phoneCost: parseFloat(form.querySelector('#stock-cost-modal').value) || 0,
-      suggestedSalePrice: parseFloat(form.querySelector('#stock-price-modal').value) || 0,
-      quantity: parseInt(form.querySelector('#stock-quantity-modal').value, 10) || 1,
-      details: form.querySelector('#stock-details-modal').value.trim(),
-      attributes: attributes,
-      createdAt: serverTimestamp(),
-    };
-    const docRef = await addData('stock', newStockItemData);
-    await logCapitalState(`Nuevo stock (desde venta): ${newStockItemData.model}`);
-    const currentItems = appState.sale.items || [];
-    const { createdAt, ...rest } = newStockItemData;
-    const newItemForSale = {
-      id: docRef.id,
-      ...rest,
-      salePrice: newStockItemData.suggestedSalePrice || 0,
-    };
-
-    setState({
-      sale: {
-        items: [...currentItems, newItemForSale],
-        stockSearchTerm: '',
-      },
-    });
-    document.getElementById('modal-container').innerHTML = '';
-    showModal('Producto añadido al stock y a la venta actual.');
-  } catch (error) {
-    console.error('Error al añadir stock desde modal:', error);
-    showModal(`Error: ${error.message}`);
+    const selectedClient = { id: docRef.id, ...newClient };
+    if (form.dataset.origin === 'reservation') {
+      setState({ reservationForm: { ...appState.reservationForm, selectedClient } });
+      openReservationModal(appState);
+    } else {
+      setState({ sale: { selectedClient, clientSearchTerm: '' } });
+      showModal('Cliente creado y seleccionado para la venta.');
+    }
   } finally {
     setGlobalLoading(false, button);
   }
@@ -840,175 +554,48 @@ async function handleChangePassword(form) {
 async function handleSaveSale() {
   const form = document.getElementById('sale-form');
   const button = form.querySelector('button[type="submit"]');
+  const { sale } = appState;
+  if (!sale.selectedClient || !sale.items.length) return showModal('Seleccioná un cliente y al menos un producto.');
+  const values = saleAmounts(appState);
+  const debtUSD = Math.max(values.balance, 0);
+  if (debtUSD && !window.confirm('Quedarán ' + formatCurrency(debtUSD, 'USD') +
+    ' por cobrar a ' + sale.selectedClient.name + '. ¿Confirmás la venta a crédito?')) return;
+  const tradeIn = document.getElementById('has-trade-in').checked
+    ? getStockItemDataFromForm(document.getElementById('trade-in-details'), 'tradein') : null;
+  const payload = {
+    clientId: sale.selectedClient.id,
+    items: sale.items.map(item => item.isCustomItem
+      ? { isCustomItem: true, phoneCost: values.customCost, salePrice: item.salePrice }
+      : { id: item.id, revision: item.revision || 0, salePrice: item.salePrice }),
+    discount: values.discount,
+    reservationId: sale.reservationId || null, tradeIn,
+    saleDate: document.getElementById('sale-date').value,
+    warrantyDays: Number(document.getElementById('warranty-days').value),
+    notes: document.getElementById('notes').value.trim(),
+    salespersonId: document.getElementById('salesperson-selector').value || null,
+    commissionUSD: values.commission, financeFeePercent: values.percent,
+    costWallet: document.getElementById('sale-cost-wallet').value,
+    payment: values.payment, debtUSD, changeUSD: Math.max(0, -values.balance),
+    changeWallet: document.getElementById('change-source-selector')?.value || null,
+  };
   setGlobalLoading(true, button, 'Finalizando...');
   try {
-    const { sale, exchangeRate, stock, salespeople } = appState;
-    const { reservationId } = sale;
-
-    if (!sale.selectedClient || !sale.items || sale.items.length === 0) {
-      throw new Error('Debes seleccionar un cliente y al menos un producto.');
-    }
-    const totalSalePrice =
-      (sale.items || []).reduce((sum, item) => sum + (item.salePrice || 0), 0) -
-      (sale.discount || 0);
-    let totalPaid = 0;
-    document.querySelectorAll('.payment-input').forEach((input) => {
-      const value = parseFloat(input.value) || 0;
-      totalPaid +=
-        input.dataset.payment === 'ars' || input.dataset.payment === 'mp'
-          ? value / exchangeRate
-          : value;
-    });
-    const tradeInValue = parseFloat(document.getElementById('trade-in-value')?.value) || 0;
-    totalPaid += tradeInValue;
-
-    if (Math.abs(totalSalePrice - totalPaid) > 0.01) {
-      throw new Error(
-        'El balance debe ser cero para finalizar la venta. Ajusta los montos de pago.'
-      );
-    }
-
-    const salespersonId = document.getElementById('salesperson-selector').value;
-    const commissionUSD = parseFloat(document.getElementById('commission-amount').value) || 0;
-    const financeFeePercent = parseFloat(document.getElementById('finance-fee-percent').value) || 0;
-    const financeFeeUSD = totalSalePrice * (financeFeePercent / 100);
-
-    let salespersonName = null;
-    if (salespersonId) {
-      const salesperson = salespeople.find((p) => p.id === salespersonId);
-      if (salesperson) {
-        salespersonName = salesperson.name;
-      }
-    }
-
-    await runBatch(async (batch, db, userId) => {
-      const paymentBreakdownOriginal = {};
-      const paymentBreakdownUSD = {};
-      let clientDebtAmount = 0;
-      document.querySelectorAll('.payment-input').forEach((input) => {
-        const value = parseFloat(input.value) || 0;
-        if (value > 0) {
-          const type = input.dataset.payment;
-          paymentBreakdownOriginal[type] = value;
-          const isArs = type === 'ars' || type === 'mp';
-          const valueInUSD = isArs ? value / exchangeRate : value;
-          paymentBreakdownUSD[isArs ? type + '_in_usd' : type] = valueInUSD;
-          if (type === 'clientDebt') clientDebtAmount = valueInUSD;
-        }
-      });
-      const saleData = {
-        clientId: sale.selectedClient.id,
-        customerName: sale.selectedClient.name,
-        items: sale.items,
-        subtotal: sale.items.reduce((sum, item) => sum + (item.salePrice || 0), 0),
-        discount: sale.discount,
-        total: totalSalePrice,
-        paymentBreakdownUSD,
-        paymentBreakdownOriginal,
-        saleDate: document.getElementById('sale-date').value,
-        warrantyDays: parseInt(document.getElementById('warranty-days').value, 10) || 0,
-        notes: document.getElementById('notes').value.trim(),
-        saleCosts: sale.saleCosts || 0,
-        soldAt: serverTimestamp(),
-        tradeInValueUSD: 0,
-        tradeIn: null,
-        salespersonId: salespersonId || null,
-        salespersonName: salespersonName,
-        commissionUSD: commissionUSD,
-        financeFeePercent: financeFeePercent, // Guardar %
-        financeFeeUSD: financeFeeUSD, // Guardar valor
-        exchangeRateAtSale: exchangeRate,
-      };
-
-      sale.items.forEach((item) => {
-        // Solo descontar el stock si NO es un item de preventa/encargo
-        if (!item.isCustomItem) {
-          const stockItemRef = doc(db, `users/${userId}/stock`, item.id);
-          const originalStockItem = stock.find((s) => s.id === item.id);
-          const currentQuantity = originalStockItem ? originalStockItem.quantity || 1 : 1;
-
-          if (currentQuantity > 1) {
-            batch.update(stockItemRef, {
-              quantity: currentQuantity - 1,
-              status: 'disponible',
-            });
-          } else {
-            batch.delete(stockItemRef);
-          }
-        }
-      });
-
-      if (document.getElementById('has-trade-in').checked && tradeInValue > 0) {
-        const tradeInContainer = document.getElementById('trade-in-details');
-        if (tradeInContainer) {
-          const tradeInItem = getStockItemDataFromForm(tradeInContainer, 'tradein');
-          tradeInItem.createdAt = serverTimestamp();
-          tradeInItem.providerId = 'parte-de-pago';
-          tradeInItem.providerName = 'Parte de pago/Otro';
-
-          saleData.tradeIn = { ...tradeInItem };
-          saleData.tradeInValueUSD = tradeInItem.phoneCost;
-          batch.set(doc(collection(db, `users/${userId}/stock`)), tradeInItem);
-        }
-      }
-
-      batch.set(doc(collection(db, `users/${userId}/sales`)), saleData);
-
-      if (reservationId) {
-        // Si proviene de una reserva, la eliminamos y liberamos el stock si no era custom
-        const reservationRef = doc(db, `users/${userId}/reservations`, reservationId);
-        batch.delete(reservationRef);
-
-        // Si no era un item por encargo, liberar el stock
-        const isStockItem = sale.items.some((item) => !item.isCustomItem);
-        if (isStockItem) {
-          sale.items.forEach((item) => {
-            // Si es un item del stock (que se reservó), lo marcamos como vendido (para que no esté reservado)
-            if (item.id)
-              batch.update(doc(db, `users/${userId}/stock`, item.id), { status: 'vendido' });
-          });
-        }
-      }
-
-      const capitalUpdates = {};
-      Object.entries(paymentBreakdownOriginal).forEach(([key, value]) => {
-        if (key !== 'clientDebt') {
-          capitalUpdates[key] = (appState.capital[key] || 0) + value;
-        }
-      });
-      if (clientDebtAmount > 0)
-        capitalUpdates.clientDebt = (appState.capital.clientDebt || 0) + clientDebtAmount;
-      batch.set(doc(db, `users/${userId}/capital`, 'summary'), capitalUpdates, { merge: true });
-    });
-    await logCapitalState(`Venta a ${sale.selectedClient.name}`);
-
-    form.reset();
-    const tradeInCheckbox = document.getElementById('has-trade-in');
-    if (tradeInCheckbox) {
-      tradeInCheckbox.checked = false;
-    }
-    toggleTradeInDetails();
-    setState({
-      sale: {
-        clientSearchTerm: '',
-        stockSearchTerm: '',
-        selectedClient: null,
-        items: [],
-        discount: 0,
-        saleCosts: 0,
-        financeFeePercent: 0, // Reset
-        salespersonId: null,
-        commissionUSD: 0,
-        reservationId: null,
-      },
-    });
-    showModal('¡Venta registrada con éxito!');
+    await recordOperation('sale', payload);
+    clearSale();
+    showModal('Venta registrada. Se actualizaron stock, caja y deuda.');
   } catch (error) {
-    console.error('Error detallado al procesar venta:', error);
-    showModal(`Error al procesar la venta: ${error.message}`);
+    showModal(escapeHTML(error.message), 'No se pudo confirmar la venta');
   } finally {
     setGlobalLoading(false, button);
   }
+}
+
+function clearSale() {
+  document.getElementById('sale-form').reset();
+  document.getElementById('sale-date').value = localDay();
+  setState({ sale: { clientSearchTerm: '', stockSearchTerm: '', selectedClient: null,
+    items: [], discount: 0, depositUSD: 0, salespersonId: null, reservationId: null } });
+  toggleTradeInDetails();
 }
 
 async function handleEditClient(form) {
@@ -1042,9 +629,10 @@ async function handleEditDebt(form) {
     const updatedData = {
       debtorName: form.querySelector('#edit-debtor-name').value.trim(),
       description: form.querySelector('#edit-debt-desc').value.trim(),
-      amount: amountInUSD,
+      amount: money(amountInUSD),
     };
-    await updateData('debts', debtId, updatedData);
+    await recordOperation('editDebt', { ...updatedData, targetId: debtId,
+      revision: Number(form.dataset.revision || 0) }, 'editDebt:' + debtId);
     document.getElementById('modal-container').innerHTML = '';
     showModal('Deuda actualizada con éxito.');
   } catch (error) {
@@ -1078,104 +666,13 @@ async function handleEditFixedExpense(form) {
   }
 }
 
-// Lógica de creación de empleado (Añadida y completada)
-async function handleCreateEmployee(email, password, adminId, firstName, lastName) {
-  const tempAppName = 'temp-employee-creation-' + Date.now();
-  const tempApp = initializeApp(firebaseConfig, tempAppName);
-  const tempAuth = getAuth(tempApp);
-
-  let employeeUid = null;
-
-  // Valores predeterminados de permisos para un nuevo empleado
-  const defaultPermissions = {
-    canAccessCapital: false,
-    canAccessSales: true,
-    canAccessClients: false,
-    canAccessStock: false,
-    canAccessUserProviders: false,
-    canAccessCategories: false,
-    canAccessProfile: true,
-  };
-
-  try {
-    // 1. Crear Auth (en la app temporal)
-    const newEmployeeCredential = await createUserWithEmailAndPassword(tempAuth, email, password);
-    employeeUid = newEmployeeCredential.user.uid;
-
-    const batch = writeBatch(db);
-
-    // 2. Escribir perfil Firestore del empleado (apuntando al Admin)
-    const employeeProfileRef = doc(db, 'users', employeeUid, 'profile', 'main');
-    const adminProfileData = appState.profile;
-
-    batch.set(employeeProfileRef, {
-      adminId: adminId,
-      email: email,
-      firstName: firstName || null,
-      lastName: lastName || null,
-      role: 'employee',
-      status: 'enabled',
-      createdAt: serverTimestamp(),
-      permissions: defaultPermissions,
-      // Datos heredados del perfil del admin
-      businessName: adminProfileData.businessName || 'Negocio (Heredado)',
-      subscriptionStatus: 'inherited',
-      marketRate: adminProfileData.marketRate || 0,
-      marketBuyRate: adminProfileData.marketBuyRate || 0,
-      dolarOffset: adminProfileData.dolarOffset || 0,
-    });
-
-    // 3. Crear config de fuente de datos (data source)
-    const employeeDataRef = doc(db, 'users', employeeUid, 'config', 'dataSource');
-    batch.set(employeeDataRef, {
-      adminId: adminId,
-      usesAdminData: true,
-      createdAt: serverTimestamp(),
-    });
-
-    // 4. Actualizar mapa del admin (managedEmployees)
-    const adminProfileRefUpdate = doc(db, 'users', adminId, 'profile', 'main');
-    batch.update(adminProfileRefUpdate, {
-      [`managedEmployees.${employeeUid}`]: {
-        email: email,
-        firstName: firstName || null,
-        lastName: lastName || null,
-        role: 'employee',
-        adminId: adminId,
-        status: 'enabled',
-        permissions: defaultPermissions,
-      },
-    });
-
-    // 5. Ejecutar todas las escrituras
-    await batch.commit();
-
-    // 6. Desloguear la app temporal (limpieza)
-    await signOut(tempAuth);
-  } catch (error) {
-    // En caso de error, si la cuenta Auth fue creada, se debe eliminar manualmente
-    console.error('Error durante la creación del empleado (manejo interno):', error);
-
-    // Si el error no es de Auth (ej. Firestore), podríamos tener una cuenta Auth huérfana.
-    if (employeeUid && !error.code?.startsWith('auth/')) {
-      // NO se puede eliminar usuarios Auth desde el cliente web de Firebase por seguridad
-      // El admin tendrá que eliminarlo desde la consola de Firebase.
-    }
-
-    // Relanzar el error para que el manejador principal del evento lo capture y muestre el modal de error
-    throw error;
-  } finally {
-    // No es necesario llamar a setGlobalLoading aquí, lo hace el manejador principal
-  }
-}
-
-// =================================================================================
-// EVENT LISTENERS PRINCIPAL
-// =================================================================================
-
 export function setupEventListeners() {
   document.body.addEventListener('submit', async (e) => {
     const form = e.target;
+    if (appState.isGlobalLoading) {
+      e.preventDefault();
+      return;
+    }
 
     if (form.id === 'plan-canje-form') {
       e.preventDefault();
@@ -1185,18 +682,12 @@ export function setupEventListeners() {
       try {
         const itemId = form.dataset.id;
         const newModel = form.querySelector('#canje-modelo-input').value.trim();
-        const price89 = parseFloat(form.querySelector('#canje-89-input').value) || 0;
-        const price90 = parseFloat(form.querySelector('#canje-90-input').value) || 0;
 
         if (!newModel) {
           throw new Error('El modelo es obligatorio.');
         }
 
-        const itemData = {
-          modelo: newModel,
-          '89_or_less': price89,
-          '90_or_more': price90,
-        };
+        const itemData = { modelo: newModel };
 
         if (itemId) {
           // Editar existente
@@ -1204,11 +695,12 @@ export function setupEventListeners() {
           showModal('Modelo de canje actualizado con éxito.', 'Éxito');
         } else {
           // Añadir nuevo
+          itemData['89_or_less'] = Number(form.querySelector('#canje-89-input').value);
+          itemData['90_or_more'] = Number(form.querySelector('#canje-90-input').value);
           itemData.createdAt = serverTimestamp();
           await addData('planCanje', itemData);
           showModal('Modelo de canje agregado con éxito.', 'Éxito');
         }
-        document.getElementById('modal-container').innerHTML = ''; // Cierra el modal
       } catch (error) {
         console.error('Error al guardar ítem de canje:', error);
         showModal(`Error al guardar el modelo: ${error.message}`, 'Error');
@@ -1286,9 +778,6 @@ export function setupEventListeners() {
           break;
         case 'client-form-modal':
           await handleModalClient(form);
-          break;
-        case 'stock-form-modal':
-          await handleModalStock(form);
           break;
         case 'adjust-capital-form': {
           const reasonInput = form.querySelector('#adjust-capital-reason');
@@ -1397,42 +886,6 @@ export function setupEventListeners() {
           }
           break;
         }
-        case 'add-employee-form': {
-          if (appState.role !== 'admin') {
-            /* ... */ return;
-          } // Recolectar datos del formulario
-
-          const email = form.querySelector('#employee-email').value;
-          const password = form.querySelector('#employee-password').value;
-          const firstName = form.querySelector('#employee-first-name').value;
-          const lastName = form.querySelector('#employee-last-name').value;
-          const button = form.querySelector('button[type="submit"]');
-          setGlobalLoading(true, button, 'Creando...');
-
-          try {
-            const adminId = appState.user.uid;
-            // Llama a la función de creación con la nueva lógica completa
-            await handleCreateEmployee(email, password, adminId, firstName, lastName);
-
-            showModal(
-              `Cuenta de empleado creada para ${email}. Comparte la contraseña inicial.`,
-              'Éxito'
-            );
-            form.reset();
-            await renderEmpleadosSection(appState); // Re-renderizar sección
-          } catch (error) {
-            console.error('[Events] Error en creación de empleado:', error);
-            let msg = `Error al crear empleado: ${error.message}`;
-            if (error.code === 'auth/email-already-in-use')
-              msg = `El email ${email} ya está registrado.`;
-            else if (error.code === 'auth/weak-password')
-              msg = 'La contraseña debe tener al menos 6 caracteres.';
-            showModal(msg, 'Error al Crear Empleado');
-          } finally {
-            setGlobalLoading(false, button);
-          }
-          break;
-        }
         case 'salesperson-form-modal': {
           const button = document.querySelector(`button[type="submit"][form="${form.id}"]`);
           setGlobalLoading(true, button);
@@ -1520,122 +973,23 @@ export function setupEventListeners() {
           setGlobalLoading(true, button, 'Guardando...'); // Muestra estado de carga
 
           try {
-            // 1. Obtener estado relevante y determinar tipo de item TEMPRANO
-            const { reservationForm, exchangeRate, capital } = appState;
-            let isCustomItem = reservationForm.isCustomItem; // Declaración al inicio
-
-            // 2. --- VALIDACIONES ESENCIALES ---
-
-            // Validar Cliente (AHORA ES OPCIONAL)
-            // Ya no se lanza error si no hay cliente seleccionado.
-            // Se usará un nombre genérico si no se selecciona.
-            // if (!reservationForm.selectedClient) {
-            //     throw new Error('Debes seleccionar un cliente.');
-            // }
-
-            // Validar Item (Depende si es custom o de stock)
-            if (isCustomItem) {
-              // Validación para artículo por encargo
-              const model = form.querySelector('#custom-item-model').value.trim();
-              const category = form.querySelector('#custom-item-category').value;
-              const suggestedSalePrice =
-                parseFloat(form.querySelector('#custom-item-price').value) || 0;
-              if (!model || !category || suggestedSalePrice <= 0) {
-                throw new Error(
-                  'Para artículos por encargo, debes completar Modelo, Categoría y Precio Sugerido.'
-                );
-              }
-            } else {
-              // Validación para artículo de stock
-              if (!reservationForm.selectedItem) {
-                throw new Error('Debes seleccionar un producto de stock para reservar.');
-              }
-            }
-
-            // 3. --- RECOLECCIÓN DE DATOS DEL ITEM ---
-            let itemData;
-            let itemId = null;
-
-            if (isCustomItem) {
-              // Recolectar datos del formulario para item custom (ya validados)
-              const model = form.querySelector('#custom-item-model').value.trim();
-              const category = form.querySelector('#custom-item-category').value.trim();
-              const suggestedSalePrice =
-                parseFloat(form.querySelector('#custom-item-price').value) || 0;
-              const notes = form.querySelector('#custom-item-notes')?.value.trim() || '';
-
-              itemData = {
-                category: category,
-                model: model,
-                suggestedSalePrice: suggestedSalePrice,
-                phoneCost: 0,
-                serialNumber: 'ENCARGO',
-                attributes: { Tipo: 'Preventa/Encargo' },
-                quantity: 1,
-                details: notes || 'Artículo pendiente de compra/ingreso a stock.',
-              };
-            } else {
-              itemData = reservationForm.selectedItem;
-              itemId = itemData.id;
-            }
-
-            // 4. --- PROCESAR SEÑA (Depósito) ---
-            const paymentInputs = form.querySelectorAll('.payment-input-reservation');
-            const paymentBreakdownOriginal = {};
-            let totalDepositUSD = 0;
-
-            paymentInputs.forEach((input) => {
-              const value = parseFloat(input.value) || 0;
-              if (value > 0) {
-                const walletType = input.dataset.payment;
-                paymentBreakdownOriginal[walletType] = value;
-                const isArs = walletType === 'ars' || walletType === 'mp';
-                totalDepositUSD += isArs ? value / exchangeRate : value;
-              }
-            });
-            const hasDeposit = totalDepositUSD > 0;
-
-            // 5. --- CONSTRUIR OBJETO DE RESERVA (Cliente opcional) ---
-            const customerId = reservationForm.selectedClient?.id || null; // ID o null
-            const customerName = reservationForm.selectedClient?.name || 'Cliente Anónimo'; // Nombre o genérico
-
-            const reservationData = {
-              clientId: customerId, // Puede ser null
-              customerName: customerName, // Nombre o genérico
-              itemId: itemId,
-              item: itemData,
-              isCustomItem: isCustomItem,
-              hasDeposit: hasDeposit,
-              depositAmountUSD: totalDepositUSD,
-              depositPaymentBreakdown: paymentBreakdownOriginal,
+            const { selectedClient, selectedItem, isCustomItem } = appState.reservationForm;
+            const customerName = selectedClient?.name || form.querySelector('#reservation-custom-client-name').value.trim();
+            if (!customerName) throw new Error('Seleccioná un cliente o escribí su nombre.');
+            if (!isCustomItem && !selectedItem) throw new Error('Seleccioná el equipo a reservar.');
+            const item = isCustomItem ? {
+              model: form.querySelector('#custom-item-model').value.trim(),
+              category: form.querySelector('#custom-item-category').value,
+              suggestedSalePrice: Number(form.querySelector('#custom-item-price').value),
+              phoneCost: 0, details: form.querySelector('#custom-item-notes')?.value || '',
+            } : null;
+            await recordOperation('reserve', {
+              clientId: selectedClient?.id || null, customerName,
+              itemId: isCustomItem ? null : selectedItem.id, item,
+              revision: isCustomItem ? 0 : selectedItem.revision || 0,
+              payment: readWallets(form, '.payment-input-reservation'),
               notes: form.querySelector('#reservation-notes').value.trim(),
-              createdAt: serverTimestamp(),
-              status: 'active',
-            };
-
-            // 6. --- EJECUTAR OPERACIONES EN BASE DE DATOS (BATCH) ---
-            await runBatch(async (batch, db, userId) => {
-              const reservationRef = doc(collection(db, `users/${userId}/reservations`));
-              batch.set(reservationRef, reservationData);
-
-              if (itemId && !isCustomItem) {
-                const stockItemRef = doc(db, `users/${userId}/stock`, itemId);
-                batch.update(stockItemRef, { status: 'reservado' });
-              }
-
-              if (hasDeposit) {
-                const capitalRef = doc(db, `users/${userId}/capital`, 'summary');
-                const capitalUpdates = {};
-                for (const walletType in paymentBreakdownOriginal) {
-                  const paymentValue = paymentBreakdownOriginal[walletType];
-                  capitalUpdates[walletType] = (capital[walletType] || 0) + paymentValue;
-                }
-                batch.update(capitalRef, capitalUpdates);
-              }
             });
-
-            // 7. --- ACCIONES POST-GUARDADO ---
-            await logCapitalState(`Reserva creada para ${customerName}`); // Usar customerName
             document.getElementById('modal-container').innerHTML = '';
             showModal('Reserva creada con éxito.');
 
@@ -1719,7 +1073,7 @@ export function setupEventListeners() {
         }
       }
     } catch (err) {
-      console.error(`Error en el manejador de submit para el form #${form.id}:`, err);
+      showModal(escapeHTML(err.message), 'No se pudo guardar');
     }
   });
 
@@ -1914,6 +1268,7 @@ export function setupEventListeners() {
     if (target.closest('.stock-result-item')) {
       const currentItems = appState.sale.items || [];
       const newItem = JSON.parse(target.closest('.stock-result-item').dataset.stock);
+      if (!currentItems.length) document.getElementById('finance-fee-percent').value = newItem.financeFeePercent || 0;
       setState({
         sale: {
           items: [...currentItems, { ...newItem, salePrice: newItem.suggestedSalePrice || 0 }],
@@ -2020,6 +1375,7 @@ export function setupEventListeners() {
 
     const { dataset } = element;
     const actionMap = {
+      'clear-sale': () => clearSale(),
       'show-register': () => {
         document.getElementById('login-form')?.classList.add('hidden');
         document.getElementById('register-form')?.classList.remove('hidden');
@@ -2161,7 +1517,7 @@ export function setupEventListeners() {
       'add-reservation-btn': () => {
         setState({
           reservationForm: {
-            ...appState.reservationForm,
+            itemDetails: {},
             clientSearchTerm: '',
             stockSearchTerm: '',
             selectedClient: null,
@@ -2307,6 +1663,10 @@ export function setupEventListeners() {
         }
       },
       'remove-sale-item-btn': () => {
+        if (appState.sale.reservationId && Number(dataset.index) === 0) {
+          if (window.confirm('¿Limpiar la venta? La reserva y su seña seguirán vigentes.')) clearSale();
+          return;
+        }
         const newItems = appState.sale.items.filter(
           (_, index) => index !== parseInt(dataset.index, 10)
         );
@@ -2315,18 +1675,20 @@ export function setupEventListeners() {
       'main-tab-btn': () => switchTab(dataset.section),
       'sub-tab-btn': () => switchSubTab(dataset.hub, dataset.subTab),
       'delete-sale-btn': () => handleAnnulSale(dataset.saleId),
+      'void-purchase-btn': () => {
+        const item = appState.stock.find(s => s.id === dataset.id);
+        if (!item?.purchaseId) return showModal('El equipo ya no está disponible.');
+        const message = '¿Anular el ingreso completo de ' + item.lotSize + ' unidad(es) de ' +
+          escapeHTML(item.model) + '? Se retira todo el lote, se reintegra el pago original a cada caja ' +
+          'y se cancela el saldo al proveedor. Solo se admite si el lote sigue intacto.';
+        openConfirmModal(message, () => submitMovement('voidPurchase',
+          { targetId: item.purchaseId }, 'Ingreso anulado. Se actualizaron stock, caja y deuda.'));
+      },
       'delete-stock-btn': () => {
-        const stockItem = appState.stock.find((s) => s.id === dataset.id);
-        const itemName = stockItem ? stockItem.model : 'este item';
-        openConfirmModal('¿Seguro que quieres eliminar este item del stock?', async () => {
-          setGlobalLoading(true);
-          try {
-            await deleteFromDb('stock', dataset.id);
-            await logCapitalState(`Stock eliminado: ${itemName}`);
-          } finally {
-            setGlobalLoading(false);
-          }
-        });
+        const item = appState.stock.find(s => s.id === dataset.id);
+        const reason = window.prompt('Baja de ' + item.model + ' (' + item.quantity +
+          ' unidades). Se reduce el stock sin reintegro de dinero. Indicá el motivo.');
+        if (reason?.trim()) submitMovement('removeStock', { targetId: item.id, revision: item.revision || 0, reason }, 'Baja registrada.');
       },
       'edit-stock-btn': () => {
         const itemId = dataset.id;
@@ -2341,26 +1703,20 @@ export function setupEventListeners() {
           showModal('Error: No se pudo encontrar el producto para editar.');
         }
       },
-      'delete-client-btn': () => {
-        if (appState.sales?.some((s) => s.clientId === dataset.id)) {
-          return showModal(
-            `No se puede eliminar a <strong>${dataset.name}</strong> porque tiene ventas asociadas.`
-          );
-        }
-        openConfirmModal(`¿Seguro que quieres eliminar a ${dataset.name}?`, () =>
-          deleteFromDb('clients', dataset.id)
-        );
-      },
+      'delete-client-btn': () => openConfirmModal('¿Archivar la ficha de ' + escapeHTML(dataset.name) +
+        '? Se conservarán los clientes con ventas o reservas vinculadas.', () =>
+        submitMovement('archiveClient', { targetId: dataset.id }, 'Cliente archivado.')),
       'edit-client-btn': () => openEditClientModal(JSON.parse(dataset.client)),
       'view-client-history-btn': () => showClientHistoryModal(dataset.clientId, appState),
-      'delete-debt-btn': () => handleManualDelete('debts', dataset.id, 'la deuda'),
+      'delete-debt-btn': () => openConfirmModal('¿Anular esta deuda sin pagos?', () =>
+        submitMovement('voidDebt', { targetId: dataset.id, revision: appState.debts.find(d => d.id === dataset.id)?.revision || 0 }, 'Deuda anulada.')),
       'edit-debt-btn': () => openEditDebtModal(JSON.parse(dataset.debt)),
       'delete-fixed-expense-btn': () =>
         handleManualDelete('fixed_expenses', dataset.id, 'el gasto fijo'),
       'edit-fixed-expense-btn': () => openEditFixedExpenseModal(JSON.parse(dataset.expense)),
       'pay-fixed-expense-btn': () => handlePayFixedExpense(dataset.id),
-      'delete-daily-expense-btn': () =>
-        handleManualDelete('daily_expenses', dataset.id, 'el gasto'),
+      'delete-daily-expense-btn': () => openConfirmModal('¿Anular este gasto y reintegrar el pago a sus cajas?', () =>
+        submitMovement('voidExpense', { targetId: dataset.id }, 'Gasto anulado.')),
       'settle-our-debt-btn': () => handleSettleProviderDebt(dataset.debtId),
       'settle-client-debt-btn': () =>
         handleSettleClientDebt(dataset.saleId, parseFloat(dataset.balance)),
@@ -2391,59 +1747,8 @@ export function setupEventListeners() {
           deleteFromDb('userProviders', dataset.id)
         );
       },
-      'cancel-reservation-btn': () => {
-        const reservationId = dataset.id;
-        const { reservations, capital } = appState;
-        const reservation = reservations.find((r) => r.id === reservationId);
-        if (!reservation) return;
-
-        let message = '¿Seguro que quieres cancelar esta reserva? El producto volverá al stock.';
-        if (reservation.hasDeposit && reservation.depositAmountUSD > 0) {
-          message += `<br><br><strong>Atención:</strong> Se detectó una seña de ${formatCurrency(
-            reservation.depositAmountUSD,
-            'USD'
-          )}. Esta acción <strong>devolverá el monto de la seña</strong> a tus billeteras.`;
-        }
-
-        // Si no es un item de stock, no se libera stock
-        const isStockItem = !reservation.isCustomItem;
-        if (!isStockItem) {
-          message = `¿Seguro que quieres cancelar esta reserva/encargo? No hay stock físico asociado a liberar.`;
-        }
-
-        openConfirmModal(message, async () => {
-          setGlobalLoading(true);
-          try {
-            await runBatch(async (batch, db, userId) => {
-              const reservationRef = doc(db, `users/${userId}/reservations`, reservationId);
-              batch.delete(reservationRef);
-
-              // Solo liberar stock si era un item de stock (y tenía ID)
-              if (isStockItem && reservation.itemId) {
-                const stockItemRef = doc(db, `users/${userId}/stock`, reservation.itemId);
-                batch.update(stockItemRef, { status: 'disponible' });
-              }
-
-              if (reservation.hasDeposit && reservation.depositPaymentBreakdown) {
-                const capitalRef = doc(db, `users/${userId}/capital`, 'summary');
-                const capitalUpdates = {};
-                for (const walletType in reservation.depositPaymentBreakdown) {
-                  const paymentValue = reservation.depositPaymentBreakdown[walletType]; // Restar el depósito de las billeteras
-                  capitalUpdates[walletType] = (capital[walletType] || 0) - paymentValue;
-                }
-                batch.update(capitalRef, capitalUpdates);
-              }
-            });
-            await logCapitalState(`Reserva cancelada para ${reservation.customerName}`);
-            showModal('Reserva cancelada con éxito.', 'Éxito');
-          } catch (error) {
-            console.error('Error al cancelar la reserva:', error);
-            showModal(`Ocurrió un error al cancelar la reserva: ${error.message}`, 'Error');
-          } finally {
-            setGlobalLoading(false);
-          }
-        });
-      },
+      'cancel-reservation-btn': () => openConfirmModal('¿Cancelar la reserva y devolver la seña por las mismas cajas?', () =>
+        submitMovement('cancelReservation', { targetId: dataset.id }, 'Reserva cancelada.')),
       'finalize-sale-from-reservation-btn': () => {
         handleFinalizeSaleFromReservation(dataset.id);
       },
@@ -2461,12 +1766,12 @@ export function setupEventListeners() {
 
   document.body.addEventListener('input', (e) => {
     const target = e.target;
-
+    if (target.closest('#stock-form-register')) updatePurchaseSummary(appState);
     if (target.id === 'dolar-widget-offset-input') {
       const newOffset = parseFloat(target.value) || 0;
       const marketRate = appState.profile?.marketRate || 0;
       const newEffectiveRate = marketRate + newOffset;
-
+      if (!can('canAccessProfile') || appState.role !== 'admin' || newEffectiveRate <= 0) return;
       setState({
         exchangeRate: newEffectiveRate,
         profile: {
@@ -2476,9 +1781,11 @@ export function setupEventListeners() {
       });
 
       clearTimeout(dolarOffsetTimer);
+      const uid = appState.user.uid;
       dolarOffsetTimer = setTimeout(() => {
-        setData('profile', 'main', { dolarOffset: newOffset }, true);
-        logCapitalState(`Ajuste manual de dólar: ${newOffset >= 0 ? '+' : ''}${newOffset}`);
+        if (appState.user?.uid !== uid || appState.role !== 'admin') return;
+        setData('profile', 'main', { dolarOffset: newOffset }, true)
+          .catch(() => showModal('No se pudo guardar la cotización. Actualizá antes de operar.'));
       }, 1000);
       return;
     }
@@ -2635,9 +1942,23 @@ export function setupEventListeners() {
     if (actionMap[target.id]) actionMap[target.id]();
   });
 
-  document.body.addEventListener('change', (e) => {
+  document.body.addEventListener('change', async (e) => {
     const target = e.target;
-
+    if (target.classList.contains('canje-price-input')) {
+      const price = target.valueAsNumber;
+      if (!Number.isFinite(price) || price < 0) {
+        target.value = target.defaultValue;
+        return showModal('Ingresá un importe válido.');
+      }
+      try {
+        await updateData('planCanje', target.dataset.id, { [target.dataset.field]: price });
+        target.defaultValue = target.value;
+      } catch (error) {
+        target.value = target.defaultValue;
+        showModal(escapeHTML(error.message), 'No se pudo guardar el precio');
+      }
+      return;
+    }
     // Lógica para actualizar el estado del ítem custom en el modal de reserva
     if (target.id === 'custom-item-category') {
       const itemDetails = { ...appState.reservationForm.itemDetails, category: target.value };
@@ -2681,6 +2002,11 @@ export function setupEventListeners() {
       return;
     }
 
+    if (target.closest('#trade-in-attributes-container') && target.matches('select')) {
+      renderTradeInAttributes();
+      return;
+    }
+
     if (target.id === 'salesperson-selector') {
       const salespersonId = target.value;
       setState({ sale: { ...appState.sale, salespersonId: salespersonId || null } });
@@ -2688,10 +2014,6 @@ export function setupEventListeners() {
       return;
     }
 
-    if (target.closest('#trade-in-details')) {
-      renderTradeInAttributes();
-      return;
-    }
 
     if (target.id === 'reservation-has-deposit') {
       const detailsEl = document.getElementById('reservation-deposit-details');
@@ -2701,10 +2023,12 @@ export function setupEventListeners() {
     }
 
     if (target.closest('#stock-form-register')) {
-      renderAddStockForm(appState);
+      if (target.matches('select:not(#stock-entry-mode, #stock-provider-reg)')) renderAddStockForm(appState);
+      updatePurchaseSummary(appState);
+      return;
     }
 
-    if (target.closest('#edit-stock-form')) {
+    if (target.matches('#edit-stock-form select')) {
       const form = target.closest('#edit-stock-form');
       const item = appState.stock.find((s) => s.id === form.dataset.id);
 
@@ -2713,8 +2037,12 @@ export function setupEventListeners() {
         form.querySelectorAll('select, input, textarea').forEach((el) => {
           if (el.id) currentValues[el.id] = el.value;
         });
+        if ((item.revision || 0) !== Number(form.dataset.revision)) {
+          return showModal('Cambió el equipo. Volvé a abrirlo antes de editar.');
+        }
         openEditStockModal(item, appState, currentValues);
       }
+      return;
     }
 
     if (target.classList.contains('currency-select')) {
@@ -2738,7 +2066,7 @@ export function setupEventListeners() {
       return;
     }
 
-    if (target.id === 'stock-category-modal' || target.id === 'edit-stock-category') {
+    if (target.id === 'stock-category-modal') {
       const allCategories = [...(appState.categories || []), ...DEFAULT_CATEGORIES];
       const selectedCategory = allCategories.find((c) => c.name === target.value);
       const container = document.getElementById('dynamic-attributes-container-modal');
