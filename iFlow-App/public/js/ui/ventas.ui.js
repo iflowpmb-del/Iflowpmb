@@ -1,3 +1,4 @@
+import { saleAmounts, money, saleDay, localDay, warranty, saleDebt } from '../business.js';
 import { appState, setState, DEFAULT_CATEGORIES } from '../state.js';
 import { formatCurrency, formatDate, formatDateTime, escapeHTML } from './utils.js';
 import { showModal } from './modales.js';
@@ -10,6 +11,16 @@ import { openAddClientModal } from './clientes.ui.js';
 export function renderSalesSection(state) {
   if (!state.clients || !state.stock || !state.salespeople) return;
   const { clients, stock, sale, salespeople } = state;
+  const date = document.getElementById('sale-date');
+  if (date && !date.value) date.value = localDay();
+  const custom = sale.items.some(item => item.isCustomItem);
+  document.getElementById('custom-cost-container')?.classList.toggle('hidden', !custom);
+  const cost = document.getElementById('custom-sale-cost');
+  if (cost) {
+    cost.required = custom;
+    cost.disabled = !custom;
+    if (!custom) cost.value = '';
+  }
 
   // 1. Buscador de Clientes
   const clientSearchInput = document.getElementById('client-search-input-sale');
@@ -31,7 +42,7 @@ export function renderSalesSection(state) {
                   sale.selectedClient.phone || 'Sin teléfono'
                 )}</p>
             </div>
-            <button type="button" id="remove-selected-client-btn" class="text-red-500 hover:text-red-700 p-2">
+            <button type="button" ${sale.reservationId && state.reservations?.some(r => r.id === sale.reservationId && r.clientId) ? 'hidden' : ''} id="remove-selected-client-btn" class="text-red-500 hover:text-red-700 p-2">
                 <i class="fas fa-times-circle fa-lg"></i>
             </button>
         </div>`;
@@ -54,9 +65,7 @@ export function renderSalesSection(state) {
             ? filteredClients
                 .map(
                   (c) =>
-                    `<div class="p-3 hover:bg-gray-100 cursor-pointer client-result-item border-b last:border-0" data-client='${JSON.stringify(
-                      c
-                    )}'>
+                    `<div class="p-3 hover:bg-gray-100 cursor-pointer client-result-item border-b last:border-0" data-client='${escapeHTML(JSON.stringify(c))}'>
                       <p class="font-medium">${escapeHTML(c.name)}</p>
                       <p class="text-xs text-gray-500">${escapeHTML(c.phone || '')}</p>
                    </div>`
@@ -89,11 +98,11 @@ export function renderSalesSection(state) {
         const searchTerm = (sale.stockSearchTerm || '').toLowerCase();
         return (
           item.status !== 'reservado' &&
-          (item.quantity || 0) > 0 &&
+          (item.quantity ?? 1) > 0 &&
           !itemsInCartIds.includes(item.id) &&
           ((item.model || '').toLowerCase().includes(searchTerm) ||
             (item.serialNumber || '').toLowerCase().includes(searchTerm) ||
-            item.category.toLowerCase().includes(searchTerm) ||
+            (item.category || '').toLowerCase().includes(searchTerm) ||
             attributesString.includes(searchTerm))
         );
       });
@@ -105,9 +114,7 @@ export function renderSalesSection(state) {
                 const displayModel =
                   item.attributes?.['Producto'] || item.attributes?.['Modelo'] || item.model;
                 return `
-                    <div class="p-3 hover:bg-gray-100 cursor-pointer stock-result-item border-b last:border-0" data-stock='${JSON.stringify(
-                      item
-                    )}'>
+                    <div class="p-3 hover:bg-gray-100 cursor-pointer stock-result-item border-b last:border-0" data-stock='${escapeHTML(JSON.stringify(item))}'>
                         <div class="flex justify-between items-center">
                             <div>
                                 <p class="font-bold text-gray-800">${escapeHTML(
@@ -167,8 +174,8 @@ export function renderSalesSection(state) {
                         </div>
                         <div class="flex items-center gap-2">
                             <label class="text-sm font-medium text-gray-600">Precio:</label>
-                            <input type="number" step="0.01" value="${
-                              item.salePrice || item.suggestedSalePrice || 0
+                            <input type="number" min="0.01" step="0.01" value="${
+                              item.salePrice ?? item.suggestedSalePrice ?? 0
                             }" class="form-input p-2 w-32 text-right font-bold text-gray-800 border rounded sale-item-price" data-index="${index}">
                         </div>
                         <button type="button" class="remove-sale-item-btn text-red-500 hover:text-red-700 p-2" data-index="${index}" title="Quitar producto">
@@ -211,14 +218,12 @@ export function renderSalesSection(state) {
     }
   }
 
-  // Limpieza
-  const financeDiv = document.querySelector('#finance-fee-container');
-  if (financeDiv) financeDiv.remove();
-
   // 5. Listeners de Tiempo Real
   const realtimeSelectors = [
     '.payment-input',
     '#commission-amount',
+    '#finance-fee-percent',
+    '#custom-sale-cost',
     '#sale-discount-input',
     '#sale-costs-input',
     '#trade-in-value',
@@ -286,9 +291,7 @@ export function renderSalesHistory(state) {
   }
 
   const salesByDay = filteredSales.reduce((acc, sale) => {
-    const date =
-      sale.saleDate ||
-      (sale.soldAt ? new Date(sale.soldAt.seconds * 1000).toISOString().split('T')[0] : 'nodate');
+    const date = saleDay(sale) || 'nodate';
     if (!acc[date]) {
       acc[date] = [];
     }
@@ -340,27 +343,13 @@ function renderSaleCard(sale) {
 
   let daysSinceSaleHtml =
     '<span class="text-xs bg-gray-200 text-gray-700 px-2 py-1 rounded-full">Garantía N/A</span>';
-  const saleDate =
-    sale.soldAt?.toDate() || (sale.saleDate ? new Date(sale.saleDate + 'T12:00:00Z') : null);
-
-  if (saleDate && sale.warrantyDays) {
-    const today = new Date();
-    const expirationDate = new Date(saleDate);
-    expirationDate.setDate(saleDate.getDate() + sale.warrantyDays);
-    today.setHours(0, 0, 0, 0);
-    expirationDate.setHours(23, 59, 59, 999);
-
-    const diffTime = expirationDate - today;
-    const diffDays = Math.ceil(diffTime / (1000 * 60 * 60 * 24));
-
+  const coverage = warranty(sale);
+  if (coverage) {
+    const { expirationDate, diffDays } = coverage;
     if (diffDays >= 0) {
-      daysSinceSaleHtml = `<span class="text-xs bg-green-100 text-green-800 px-2 py-1 rounded-full" title="Vence el ${expirationDate.toLocaleDateString(
-        'es-AR'
-      )}">Garantía: ${diffDays} día(s)</span>`;
+      daysSinceSaleHtml = `<span class="text-xs bg-green-100 text-green-800 px-2 py-1 rounded-full" title="Vence el ${formatDate(expirationDate)}">Garantía: ${diffDays} día(s)</span>`;
     } else {
-      daysSinceSaleHtml = `<span class="text-xs bg-red-100 text-red-800 px-2 py-1 rounded-full" title="Venció el ${expirationDate.toLocaleDateString(
-        'es-AR'
-      )}">Garantía Vencida</span>`;
+      daysSinceSaleHtml = `<span class="text-xs bg-red-100 text-red-800 px-2 py-1 rounded-full" title="Venció el ${formatDate(expirationDate)}">Garantía Vencida</span>`;
     }
   }
 
@@ -410,130 +399,49 @@ function renderSaleCard(sale) {
  * Actualiza el resumen de la venta en tiempo real.
  */
 export function updateSaleBalance(state) {
-  const { sale, exchangeRate } = state;
-  const summaryEl = document.getElementById('sale-summary');
-
-  if (!summaryEl || !exchangeRate) return;
-
-  let subtotal = 0;
-  const priceInputs = document.querySelectorAll('.sale-item-price');
-  if (priceInputs.length > 0) {
-    priceInputs.forEach((input) => {
-      subtotal += parseFloat(input.value) || 0;
-    });
-  } else {
-    subtotal = (sale.items || []).reduce((sum, item) => sum + (item.salePrice || 0), 0);
+  const summary = document.getElementById('sale-summary');
+  if (!summary) return;
+  if (!state.exchangeRate) {
+    summary.textContent = 'Verificá la cotización antes de vender.';
+    return;
   }
-
-  const commissionInput = document.getElementById('commission-amount');
-  const commission = commissionInput ? parseFloat(commissionInput.value) || 0 : 0;
-  const totalSalePrice = subtotal;
-  const costTotal = (sale.items || []).reduce((sum, item) => sum + (item.phoneCost || 0), 0);
-  const netProfit = totalSalePrice - costTotal - commission;
-
-  const tradeInValueInput = document.getElementById('trade-in-value');
-  const hasTradeInChecked = document.getElementById('has-trade-in')?.checked;
-  const tradeInValueUSD =
-    hasTradeInChecked && tradeInValueInput ? parseFloat(tradeInValueInput.value) || 0 : 0;
-
-  let totalPaidViaMethods = 0;
-  document.querySelectorAll('.payment-input').forEach((input) => {
-    const value = parseFloat(input.value.replace(',', '.')) || 0;
-    const type = input.dataset.payment;
-    if (type === 'ars' || type === 'mp') {
-      const valueUSD = value / exchangeRate;
-      totalPaidViaMethods += valueUSD;
-      const displayElement = document.getElementById(`${type}-usd-display`);
-      if (displayElement) {
-        displayElement.textContent = value > 0 ? `~ ${formatCurrency(valueUSD, 'USD')}` : '';
-      }
-    } else {
-      totalPaidViaMethods += value;
-    }
-  });
-
-  const totalReceived = totalPaidViaMethods + tradeInValueUSD;
-  const balance = totalSalePrice - totalReceived;
-
-  let balanceHtml = '';
-  if (balance > 0.01) {
-    balanceHtml = `
-      <div class="flex justify-between items-center font-bold text-xl text-red-600 mt-4 p-3 border border-red-200 bg-red-50 rounded-lg">
-          <span>Falta Pagar:</span> <span>${formatCurrency(balance, 'USD')}</span>
-      </div>
-      <p class="text-xs text-red-500 text-right mt-1">* La diferencia se registrará como deuda.</p>`;
-  } else if (balance < -0.01) {
-    const changeAmountUSD = Math.abs(balance);
-    const previousSelection = document.getElementById('change-source-selector')?.value || 'ars';
-
-    balanceHtml = `
-      <div class="mt-4 p-4 bg-blue-50 border border-blue-200 rounded-lg shadow-sm">
-          <div class="flex justify-between items-center font-bold text-xl text-blue-700 mb-3">
-              <span>VUELTO A DAR:</span> <span>${formatCurrency(changeAmountUSD, 'USD')}</span>
-          </div>
-          
-          <label class="block text-sm text-gray-700 mb-1 font-semibold">¿Desde qué caja sale el vuelto?</label>
-          <select id="change-source-selector" class="form-select w-full p-2 border-blue-300 rounded text-blue-900 bg-white focus:ring-2 focus:ring-blue-500">
-              <option value="ars" ${
-                previousSelection === 'ars' ? 'selected' : ''
-              }>Efectivo ARS (aprox. ${formatCurrency(
-      changeAmountUSD * exchangeRate,
-      'ARS'
-    )})</option>
-              <option value="usd" ${
-                previousSelection === 'usd' ? 'selected' : ''
-              }>Dólares USD (${formatCurrency(changeAmountUSD, 'USD')})</option>
-              <option value="mp" ${
-                previousSelection === 'mp' ? 'selected' : ''
-              }>Mercado Pago (Digital)</option>
-              <option value="usdt" ${previousSelection === 'usdt' ? 'selected' : ''}>USDT</option>
-          </select>
-          <p class="text-xs text-gray-500 mt-2"><i class="fas fa-info-circle mr-1"></i> El sistema restará automáticamente el vuelto de la caja seleccionada.</p>
-      </div>`;
-  } else {
-    balanceHtml = `
-      <div class="flex justify-between items-center font-bold text-xl text-green-600 mt-4 p-3 border border-green-200 bg-green-50 rounded-lg">
-          <span>Pago Exacto:</span> <span>${formatCurrency(0, 'USD')}</span>
-      </div>`;
+  let values;
+  try { values = saleAmounts(state); }
+  catch (error) {
+    summary.textContent = error.message;
+    return;
   }
-
-  // Resumen limpio
-  summaryEl.innerHTML = `
-      <div class="flex justify-between items-center text-sm text-gray-700">
-          <span>Subtotal Productos:</span> 
-          <span class="font-medium">${formatCurrency(subtotal, 'USD')}</span>
-      </div>
-      ${
-        tradeInValueUSD > 0
-          ? `<div class="flex justify-between items-center text-sm text-blue-600 font-medium mt-1">
-                <span>Canje (Crédito a favor):</span> 
-                <span>-${formatCurrency(tradeInValueUSD, 'USD')}</span>
-             </div>`
-          : ''
-      }
-      
-      <div class="border-t my-3"></div>
-      
-      <div class="flex justify-between items-center font-bold text-2xl text-gray-900">
-          <span>TOTAL A COBRAR:</span> 
-          <span>${formatCurrency(totalSalePrice - tradeInValueUSD, 'USD')}</span>
-      </div>
-      
-      <div class="flex justify-between items-center text-sm text-gray-600 mt-2">
-          <span>Total Ingresado (Medios de Pago):</span> 
-          <span class="font-medium text-gray-800">${formatCurrency(
-            totalPaidViaMethods,
-            'USD'
-          )}</span>
-      </div>
-      
-      ${balanceHtml}
-    `;
-
-  const changeSelector = document.getElementById('change-source-selector');
-  if (changeSelector) {
-    changeSelector.addEventListener('change', () => updateSaleBalance(state));
+  const { total, deposit, trade, paid, balance, fee, commission, customCost } = values;
+  const usd = value => formatCurrency(value, 'USD');
+  for (const key of ['ars','mp']) {
+    const amount = values.payment[key];
+    document.getElementById(key + '-usd-display').textContent = amount ? '≈ ' + usd(amount / state.exchangeRate) : '';
   }
+  const previous = document.getElementById('change-source-selector')?.value || 'usd';
+  const line = (label, value) => '<div class="flex justify-between"><span>' + label +
+    '</span><strong>' + usd(value) + '</strong></div>';
+  let html = values.discount ? line('Subtotal', total + values.discount) + line('Descuento', -values.discount) : '';
+  html += line('Total de la venta', total);
+  if (deposit) html += line('Seña ya cobrada', -deposit);
+  if (trade) html += line('Equipo recibido en canje', -trade);
+  html += line('A cobrar al entregar', total - deposit - trade) + line('Pago recibido hoy', paid);
+  if (balance < 0) {
+    html += line('Vuelto a entregar', -balance) +
+      '<label>Caja del vuelto<select id="change-source-selector" class="form-select w-full p-2">' +
+      '<option value="usd">Dólares</option><option value="ars">Efectivo en pesos</option>' +
+      '<option value="mp">Mercado Pago</option><option value="usdt">USDT</option></select></label>' +
+      '<p>Equivalente en pesos ' + formatCurrency(-balance * state.exchangeRate, 'ARS') + '</p>';
+  } else if (balance > 0) {
+    html += line('Saldo a registrar como deuda del cliente', balance);
+  } else html += '<p class="text-green-700 font-bold">Pago exacto</p>';
+  if (fee + commission + customCost) html += line('Egreso por costos y comisión', fee + commission + customCost);
+  if (state.role === 'admin' || state.profile.permissions?.canAccessReports) {
+    const stockCost = state.sale.items.reduce((sum, item) => sum + (item.isCustomItem ? 0 : item.phoneCost || 0), 0);
+    html += line('Ganancia de la operación', money(total - stockCost - customCost - fee - commission));
+  }
+  summary.innerHTML = html;
+  const select = document.getElementById('change-source-selector');
+  if (select) select.value = previous;
 }
 
 export function toggleTradeInDetails() {
@@ -557,15 +465,15 @@ export function toggleTradeInDetails() {
           <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
               <div>
                   <label class="text-sm">Categoría</label>
-                  <select id="trade-in-category" class="form-select w-full p-2 mt-1 border rounded">${categoryOptions}</select>
+                  <select id="trade-in-category" required class="form-select w-full p-2 mt-1 border rounded">${categoryOptions}</select>
               </div>
               <div>
-                  <label class="text-sm">N/S (Opcional)</label>
+                  <label class="text-sm">Serie o IMEI del equipo</label>
                   <input type="text" id="trade-in-serial" class="form-input w-full p-2 mt-1 border rounded">
               </div>
               <div>
                   <label class="text-sm font-bold text-blue-700">Valor de Toma (USD)</label>
-                  <input type="number" step="0.01" id="trade-in-value" class="form-input w-full p-2 mt-1 border border-blue-300 rounded font-bold" value="0" required>
+                  <input type="number" step="0.01" min="0.01" id="trade-in-value" class="form-input w-full p-2 mt-1 border border-blue-300 rounded font-bold" value="0" required>
               </div>
               <div>
                   <label class="text-sm">P. Venta Sugerido (USD)</label>
@@ -607,6 +515,8 @@ export function renderTradeInAttributes() {
   const categorySelect = document.getElementById('trade-in-category');
   const attributesContainer = document.getElementById('trade-in-attributes-container');
   if (!categorySelect || !attributesContainer) return;
+  document.getElementById('trade-in-serial').required =
+    ['iPhone', 'iPad', 'MacBook', 'Apple Watch'].includes(categorySelect.value);
 
   const currentValues = {};
   document
@@ -786,9 +696,7 @@ export function renderSalespeopleSection(state) {
                       person.id
                     }">Ver Detalles</button>
                     <div class="flex items-center">
-                        <button class="edit-salesperson-btn text-gray-400 hover:text-blue-500 p-1" data-salesperson='${JSON.stringify(
-                          person
-                        )}'><i class="fas fa-edit"></i></button>
+                        <button class="edit-salesperson-btn text-gray-400 hover:text-blue-500 p-1" data-salesperson='${escapeHTML(JSON.stringify(person))}'><i class="fas fa-edit"></i></button>
                         <button class="delete-salesperson-btn ml-2 text-gray-400 hover:text-red-500 p-1" data-id="${
                           person.id
                         }" data-name="${escapeHTML(
@@ -919,6 +827,14 @@ export function openEditSalespersonModal(salesperson) {
 
 export function openReservationModal(state) {
   const { clients, stock, reservationForm } = state;
+  const previous = document.getElementById('reservation-form');
+  const draft = {};
+  if (previous) {
+    for (const el of previous.querySelectorAll('.payment-input-reservation, #reservation-notes, #reservation-custom-client-name')) {
+      draft[el.dataset.payment || el.id] = el.value;
+    }
+  }
+  const focused = document.activeElement?.id;
 
   let selectedClientHtml = '';
   let clientSearchClass = '';
@@ -1066,10 +982,10 @@ export function openReservationModal(state) {
             <div class="p-4 border rounded-lg bg-white shadow-sm">
                  <h4 class="font-semibold text-gray-800 mb-3 border-b pb-2 flex items-center gap-2"><span class="bg-green-500 text-white rounded-full h-6 w-6 flex items-center justify-center text-xs font-bold">3</span> Seña (Opcional)</h4>
                  <div class="grid grid-cols-2 md:grid-cols-4 gap-4">
-                     <div><label class="block text-xs text-gray-600 mb-1">Efectivo (ARS)</label><input type="number" step="any" data-payment="ars" class="payment-input-reservation form-input w-full p-2" value="0"></div>
-                     <div><label class="block text-xs text-gray-600 mb-1">Digital (ARS)</label><input type="number" step="any" data-payment="mp" class="payment-input-reservation form-input w-full p-2" value="0"></div>
-                     <div><label class="block text-xs text-gray-600 mb-1">Dólares (USD)</label><input type="number" step="0.01" data-payment="usd" class="payment-input-reservation form-input w-full p-2" value="0"></div>
-                     <div><label class="block text-xs text-gray-600 mb-1">USDT</label><input type="number" step="0.01" data-payment="usdt" class="payment-input-reservation form-input w-full p-2" value="0"></div>
+                     <div><label class="block text-xs text-gray-600 mb-1">Efectivo (ARS)</label><input type="number" min="0" step="0.01" data-payment="ars" class="payment-input-reservation form-input w-full p-2" value="0"></div>
+                     <div><label class="block text-xs text-gray-600 mb-1">Digital (ARS)</label><input type="number" min="0" step="0.01" data-payment="mp" class="payment-input-reservation form-input w-full p-2" value="0"></div>
+                     <div><label class="block text-xs text-gray-600 mb-1">Dólares (USD)</label><input type="number" min="0" step="0.01" data-payment="usd" class="payment-input-reservation form-input w-full p-2" value="0"></div>
+                     <div><label class="block text-xs text-gray-600 mb-1">USDT</label><input type="number" min="0" step="0.01" data-payment="usdt" class="payment-input-reservation form-input w-full p-2" value="0"></div>
                  </div>
             </div>
 
@@ -1086,6 +1002,15 @@ export function openReservationModal(state) {
   showModal(content, 'Crear Nueva Reserva', footer);
 
   // --- Lógica para mostrar resultados de búsqueda ---
+  for (const el of document.querySelectorAll('.payment-input-reservation, #reservation-notes, #reservation-custom-client-name')) {
+    const key = el.dataset.payment || el.id;
+    if (Object.hasOwn(draft, key)) el.value = draft[key];
+  }
+  if (focused?.includes('search-input')) {
+    const el = document.getElementById(focused);
+    el?.focus();
+    el?.setSelectionRange(el.value.length, el.value.length);
+  }
   if (reservationForm.clientSearchTerm) {
     const resultsContainer = document.getElementById('reservation-client-search-results');
     const filteredClients = clients.filter(
@@ -1098,9 +1023,7 @@ export function openReservationModal(state) {
         ? filteredClients
             .map(
               (c) =>
-                `<div class="p-3 hover:bg-gray-100 cursor-pointer reservation-client-result" data-client='${JSON.stringify(
-                  c
-                )}'>${escapeHTML(c.name)} <span class="text-xs text-gray-400">${escapeHTML(
+                `<div class="p-3 hover:bg-gray-100 cursor-pointer reservation-client-result" data-client='${escapeHTML(JSON.stringify(c))}'>${escapeHTML(c.name)} <span class="text-xs text-gray-400">${escapeHTML(
                   c.phone || ''
                 )}</span></div>`
             )
@@ -1117,7 +1040,7 @@ export function openReservationModal(state) {
       const searchTerm = (reservationForm.stockSearchTerm || '').toLowerCase();
       return (
         item.status !== 'reservado' &&
-        (item.quantity || 0) > 0 &&
+        (item.quantity ?? 1) > 0 &&
         ((item.model || '').toLowerCase().includes(searchTerm) ||
           (item.serialNumber || '').toLowerCase().includes(searchTerm) ||
           attributesString.includes(searchTerm))
@@ -1130,9 +1053,7 @@ export function openReservationModal(state) {
               const displayModel =
                 item.attributes?.['Producto'] || item.attributes?.['Modelo'] || item.model;
               return `
-                <div class="p-3 hover:bg-gray-100 cursor-pointer reservation-stock-result" data-stock='${JSON.stringify(
-                  item
-                )}'>
+                <div class="p-3 hover:bg-gray-100 cursor-pointer reservation-stock-result" data-stock='${escapeHTML(JSON.stringify(item))}'>
                     <div class="flex justify-between items-center">
                         <div>
                             <p class="font-semibold">${escapeHTML(displayModel)}</p>
@@ -1201,27 +1122,15 @@ export function showSaleDetailModal(sale) {
   const netProfit = grossProfit - (sale.commissionUSD || 0) - (sale.financeFeeUSD || 0);
 
   let warrantyHtml = `<p class="font-semibold text-gray-500">No especificada</p>`;
-  if (sale.saleDate && sale.warrantyDays) {
-    const saleDate = new Date(sale.saleDate + 'T12:00:00Z');
-    const expirationDate = new Date(saleDate);
-    expirationDate.setDate(saleDate.getDate() + sale.warrantyDays);
-    const today = new Date();
-    today.setHours(0, 0, 0, 0);
-    expirationDate.setHours(23, 59, 59, 999);
-
-    const diffTime = expirationDate - today;
-    const diffDays = Math.ceil(diffTime / (1000 * 60 * 60 * 24));
-
+  const coverage = warranty(sale);
+  if (coverage) {
+    const { expirationDate, diffDays } = coverage;
     if (diffDays >= 0) {
-      warrantyHtml = `<p class="font-bold text-green-600">${diffDays} día(s) restante(s)</p><p class="text-xs text-gray-400">Vence: ${expirationDate.toLocaleDateString(
-        'es-AR'
-      )}</p>`;
+      warrantyHtml = `<p class="font-bold text-green-600">${diffDays} día(s) restante(s)</p><p class="text-xs text-gray-400">Vence: ${formatDate(expirationDate)}</p>`;
     } else {
       warrantyHtml = `<p class="font-bold text-red-600">Vencida hace ${Math.abs(
         diffDays
-      )} día(s)</p><p class="text-xs text-gray-400">Venció: ${expirationDate.toLocaleDateString(
-        'es-AR'
-      )}</p>`;
+      )} día(s)</p><p class="text-xs text-gray-400">Venció: ${formatDate(expirationDate)}</p>`;
     }
   }
 
@@ -1257,14 +1166,7 @@ export function showSaleDetailModal(sale) {
                         <div class="bg-white p-3 rounded-lg border shadow-sm">
                             <p class="text-sm text-gray-500">Fecha de Venta</p>
                             <p class="font-semibold text-gray-900">${
-                              sale.soldAt
-                                ? sale.soldAt.toDate().toLocaleString('es-AR', {
-                                    dateStyle: 'medium',
-                                    timeStyle: 'short',
-                                  })
-                                : sale.saleDate
-                                ? formatDate(sale.saleDate)
-                                : 'N/A'
+                              formatDate(saleDay(sale))
                             }</p>
                         </div>
                     </div>
@@ -1365,12 +1267,14 @@ export function showSaleDetailModal(sale) {
                         <div class="space-y-3 bg-white p-4 rounded-lg border shadow-sm text-sm">
                             <p><strong>Pagos Recibidos:</strong> ${Object.entries(
                               sale.paymentBreakdownOriginal || {}
-                            )
-                              .map(
-                                ([key, val]) =>
-                                  `${key.toUpperCase()}: ${formatCurrency(val, key.toUpperCase())}`
-                              )
-                              .join(' | ')}</p>
+                            ).filter(([key, val]) => key !== 'clientDebt' && val)
+                              .map(([key, val]) => key.toUpperCase() + ' ' + formatCurrency(val, key === 'mp' ? 'ARS' : key.toUpperCase()))
+                              .join(' | ') || 'Sin cobro al entregar'}</p>
+                            <p>Seña aplicada ${formatCurrency(sale.depositUSD || 0, 'USD')}</p>
+                            <p>Deuda original ${formatCurrency(saleDebt(sale).debtAmount, 'USD')}</p>
+                            <p>Saldo por cobrar ${formatCurrency(saleDebt(sale).outstandingBalance, 'USD')}</p>
+                            <p>Vuelto ${Object.entries(sale.change || {}).map(([k,v]) => k.toUpperCase() + ' ' +
+                              formatCurrency(v, k === 'mp' ? 'ARS' : k.toUpperCase())).join(' | ') || '—'}</p>
                             ${
                               sale.tradeInValueUSD
                                 ? `<div class="bg-blue-100 p-2 rounded-md mt-2 border border-blue-200 text-blue-800"><p><strong>Canje Registrado:</strong> ${escapeHTML(

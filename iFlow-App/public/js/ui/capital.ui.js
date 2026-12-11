@@ -1,3 +1,4 @@
+import { saleDebt, money } from '../business.js';
 import { WALLET_CONFIG, setState, appState, charts } from '../state.js';
 import { formatCurrency, formatDateTime, escapeHTML } from './utils.js';
 import { showModal } from './modales.js';
@@ -81,15 +82,16 @@ export function renderCapitalSection(state) {
   });
 
   const stockValueUSD = stock.reduce(
-    (sum, item) => sum + (item.phoneCost || 0) * (item.quantity || 1),
+    (sum, item) => sum + (item.phoneCost || 0) * (item.quantity ?? 1),
     0
   );
   const pendingDebts = debts.filter((debt) => debt.status !== 'saldada');
   const totalDebtUSD = pendingDebts.reduce((sum, debt) => sum + (debt.amount || 0), 0);
   const arsWalletsUSD = ((capital.ars || 0) + (capital.mp || 0)) / exchangeRate;
   const usdWallets = (capital.usd || 0) + (capital.usdt || 0);
-  const totalCapital =
-    arsWalletsUSD + usdWallets + stockValueUSD + (capital.clientDebt || 0) - totalDebtUSD;
+  const deposits = (state.reservations || []).reduce((sum, r) => sum + (r.depositAmountUSD || 0), 0);
+  const receivable = money((state.sales || []).reduce((sum, row) => sum + saleDebt(row).outstandingBalance, 0));
+  const totalCapital = money(arsWalletsUSD + usdWallets + stockValueUSD + receivable - totalDebtUSD - deposits);
   const liquidCapitalUSD = arsWalletsUSD + usdWallets;
 
   const liquidCapitalEl = document.getElementById('capital-liquid');
@@ -161,7 +163,7 @@ export function renderCapitalSection(state) {
       })
       .join('');
 
-  const debtData = { clientDebt: capital.clientDebt, debt: totalDebtUSD };
+  const debtData = { clientDebt: receivable, debt: totalDebtUSD, depositsUSD: deposits };
   const debtsGridEl = document.getElementById('debts-grid');
   if (debtsGridEl)
     debtsGridEl.innerHTML = Object.entries(WALLET_CONFIG)
@@ -223,7 +225,10 @@ function renderCapitalHistoryList(state, filteredHistory) {
                                         <td class="p-3 whitespace-nowrap">${formatDateTime(
                                           entry.timestamp
                                         )}</td>
-                                        <td class="p-3">${escapeHTML(entry.reason)}</td>
+                                        <td class="p-3">${escapeHTML(entry.reason)}
+          <small class="block">${escapeHTML(entry.actorName || entry.actor || '')}</small>
+          <small class="block">${Object.entries(entry.delta || {}).map(([k,v]) =>
+            escapeHTML(k.toUpperCase()) + ' ' + formatCurrency(v, k === 'mp' ? 'ARS' : k.toUpperCase())).join(' · ')}</small></td>
                                         <td class="p-3 text-right font-semibold ${capitalColorClass}">${formatCurrency(
                               capitalValue,
                               'USD'
@@ -250,23 +255,9 @@ function renderCapitalHistoryList(state, filteredHistory) {
 
 function renderClientDebtsList(state) {
   if (!state.sales) return;
-  const clientDebts = state.sales
-    .map((sale) => {
-      const payments = sale.paymentBreakdownUSD || {};
-      let totalPaidExcludingDebt = 0;
-      for (const method in payments) {
-        if (method !== 'clientDebt' && method !== 'debtSettled') {
-          totalPaidExcludingDebt += payments[method];
-        }
-      }
-      totalPaidExcludingDebt += sale.tradeInValueUSD || 0;
-
-      const balanceUSD = sale.total - totalPaidExcludingDebt;
-      const settledAmount = sale.debtSettled || 0;
-      const outstandingBalance = balanceUSD - settledAmount;
-      return { ...sale, balanceUSD: outstandingBalance };
-    })
-    .filter((sale) => sale.balanceUSD > 0.01);
+  const clientDebts = state.sales.map(saleDebt)
+    .map(row => ({ ...row, balanceUSD: row.outstandingBalance }))
+    .filter(row => row.balanceUSD > 0);
 
   const clientDebtsListEl = document.getElementById('client-debts-list');
   if (!clientDebtsListEl) return;
@@ -329,7 +320,8 @@ function renderOurDebtsList(state, pendingDebts) {
  */
 export function openAdjustCapitalModal(state) {
   const content = `
-        <form id="adjust-capital-form" class="space-y-4">
+         <form id="adjust-capital-form" class="space-y-4">
+           <p class="text-sm">Ingresá el saldo final de las cajas a corregir. Se guardan solo las que cambies.</p>
             ${Object.entries(WALLET_CONFIG)
               // Filtramos para que NO muestre 'clientDebt'
               .filter(([k, c]) => !c.type)
@@ -337,7 +329,7 @@ export function openAdjustCapitalModal(state) {
                 ([key, config]) =>
                   `<div>
                             <label class="block text-sm">${config.name}</label>
-                            <input type="number" step="any" id="adjust-${key}" class="form-input w-full" value="0">
+                 <input type="number" min="0" step="0.01" required id="adjust-${key}" class="form-input w-full" value="${state.capital[key] || 0}">
                         </div>`
               )
               .join('')}

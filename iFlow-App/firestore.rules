@@ -14,93 +14,97 @@ service cloud.firestore {
       allow read, write: if isGod();
     }
 
-    // --- 3. REGLAS ESTÁNDAR (Para usuarios normales) ---
-    // (Mantienen la lógica de negocio para que la app funcione)
-
-    function isAdmin(userId) {
-      return exists(/databases/$(database)/documents/users/$(userId)/profile/main) &&
-             get(/databases/$(database)/documents/users/$(userId)/profile/main).data.role == 'admin';
+    function profile(uid) {
+      return get(/databases/$(database)/documents/users/$(uid)/profile/main).data;
     }
-
-    // Campos de suscripción: solo los escriben las Cloud Functions (Admin SDK), nunca el cliente.
-    function subscriptionFields() {
-      return ['subscriptionStatus', 'trialStartedAt', 'trialEndsAt', 'mp_preapprovalId', 'lastSubscriptionCheck'];
+    function owns(uid) {
+      return request.auth != null && request.auth.uid == uid &&
+        exists(/databases/$(database)/documents/users/$(uid)/profile/main) &&
+        profile(uid).role == 'admin' && profile(uid).get('status', 'enabled') != 'disabled';
     }
-    function noSubscriptionChange() {
-      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(subscriptionFields());
+    function employee(uid) {
+      return request.auth != null && request.auth.uid != uid && profile(request.auth.uid).role == 'employee' &&
+        profile(request.auth.uid).adminId == uid &&
+        profile(request.auth.uid).get('status', 'enabled') != 'disabled';
     }
-    // Al crear un perfil el cliente solo puede dejar 'none' (admin nuevo) o 'inherited' (empleado).
-    function validNewSubscription() {
-      return request.resource.data.subscriptionStatus in ['none', 'inherited'] &&
-             !request.resource.data.keys().hasAny(['trialStartedAt', 'trialEndsAt', 'mp_preapprovalId', 'lastSubscriptionCheck']);
+    function can(uid, key) {
+      return owns(uid) || (employee(uid) && profile(request.auth.uid).permissions.get(key, false) == true);
     }
-
-    match /referralCodes/{code} {
-      allow read: if request.auth != null;
-      allow create: if request.auth != null;
-      // Dios ya tiene permiso arriba, no necesitamos repetirlo
-      allow update, delete: if false; 
+    function manages(data) {
+      return request.auth != null && data.role == 'employee' && owns(data.adminId);
     }
-
-    match /users/{userId}/profile/{profileDocId} {
-      allow get: if request.auth != null && (
-        request.auth.uid == userId ||
-        (isAdmin(request.auth.uid) && resource.data.adminId == request.auth.uid) ||
-        (exists(/databases/$(database)/documents/users/$(request.auth.uid)/profile/main) && 
-         get(/databases/$(database)/documents/users/$(request.auth.uid)/profile/main).data.adminId == userId)
-      );
-      allow list: if request.auth != null;
-      allow create: if profileDocId == 'main' && request.auth != null && validNewSubscription() && (
-           request.auth.uid == userId ||
-           (isAdmin(request.auth.uid) && request.resource.data.adminId == request.auth.uid)
-      );
-      allow update: if profileDocId == 'main' && request.auth != null && noSubscriptionChange() && (
-        request.auth.uid == userId ||
-        (isAdmin(request.auth.uid) && resource.data.adminId == request.auth.uid) ||
-        (
-          !(resource.data.role is string) &&
-          request.resource.data.role == 'admin' &&
-          request.resource.data.adminId == userId
-        ) ||
-        (
-           request.resource.data.diff(resource.data).affectedKeys().hasOnly(['referralStats'])
-        )
-      );
-      allow delete: if profileDocId == 'main' && request.auth != null && (
-        request.auth.uid == userId ||
-        (isAdmin(request.auth.uid) && resource.data.adminId == request.auth.uid)
-      );
+    function unchangedIdentity() {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny([
+        'role', 'adminId', 'subscriptionStatus', 'trialStartedAt', 'trialEndsAt',
+        'mp_preapprovalId', 'lastSubscriptionCheck', 'referralStats'
+      ]);
     }
-
-    match /users/{userId}/config/dataSource {
-      allow get, delete: if request.auth != null &&
-        isAdmin(request.auth.uid) &&
-        get(/databases/$(database)/documents/users/$(userId)/profile/main).data.adminId == request.auth.uid;
+    match /users/{uid}/profile/main {
+      allow get: if request.auth != null &&
+        (request.auth.uid == uid || manages(resource.data) || employee(uid));
       allow create: if request.auth != null &&
-        isAdmin(request.auth.uid) &&
-        request.resource.data.adminId == request.auth.uid;
+        !request.resource.data.keys().hasAny(['trialStartedAt', 'trialEndsAt', 'mp_preapprovalId',
+          'lastSubscriptionCheck', 'referralStats']) && (
+          (request.auth.uid == uid && request.resource.data.role == 'admin' &&
+            request.resource.data.adminId == uid && request.resource.data.subscriptionStatus == 'none') ||
+          (manages(request.resource.data) && request.resource.data.subscriptionStatus == 'inherited'));
+      allow update: if unchangedIdentity() && (owns(uid) || manages(resource.data));
+      allow delete: if manages(resource.data);
     }
-
-    match /providers/{providerId} {
+    match /users/{uid}/config/dataSource {
+      allow create: if request.auth != null && owns(request.resource.data.adminId) &&
+        getAfter(/databases/$(database)/documents/users/$(uid)/profile/main).data.adminId == request.auth.uid;
+      allow get, delete: if manages(profile(uid));
+    }
+    function onboarding(uid) {
+      return request.auth != null && request.auth.uid == uid &&
+        !exists(/databases/$(database)/documents/users/$(uid)/profile/main) &&
+        getAfter(/databases/$(database)/documents/users/$(uid)/profile/main).data.role == 'admin';
+    }
+    match /users/{uid}/capital/summary {
+      allow create: if onboarding(uid) &&
+        request.resource.data == {'ars':0, 'mp':0, 'usd':0, 'usdt':0, 'clientDebt':0, 'debt':0};
+    }
+    function canRead(uid, name) {
+      return owns(uid) || (employee(uid) && (
+        (name in ['capital','capital_history','debts','fixed_expenses','notes'] && can(uid,'canAccessCapital')) ||
+        (name in ['daily_expenses','sales'] && (can(uid,'canAccessCapital') || can(uid,'canAccessReports'))) ||
+        (name == 'stock' && (can(uid,'canAccessStock') || can(uid,'canAccessReports') || can(uid,'canAccessCapital'))) ||
+        (name == 'reservations' && can(uid,'canAccessCapital')) ||
+        (name == 'catalog' && can(uid,'canAccessSales')) ||
+        (name in ['clients','salespeople','categories'] && can(uid,'canAccessSales')) ||
+        (name == 'clients' && (can(uid,'canAccessClients') || can(uid,'canAccessReports'))) ||
+        (name == 'salespeople' && can(uid,'canAccessReports')) ||
+        (name == 'categories' && (can(uid,'canAccessCategories') || can(uid,'canAccessStock') || can(uid,'canAccessReports'))) ||
+        (name == 'userProviders' && (can(uid,'canAccessUserProviders') || can(uid,'canAccessStock'))) ||
+        (name == 'planCanje' && can(uid,'canAccessPlanCanje'))
+      ));
+    }
+    match /users/{uid}/{name}/{item} {
+      allow read: if name != 'profile' && name != 'config' && canRead(uid, name);
+      allow update: if name == 'clients' && can(uid,'canAccessClients') &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name','phone','details']);
+      allow write: if
+        (name == 'salespeople' && owns(uid)) ||
+        (name == 'categories' && can(uid,'canAccessCategories')) ||
+        (name in ['fixed_expenses','notes'] && can(uid,'canAccessCapital')) ||
+        (name == 'userProviders' && can(uid,'canAccessUserProviders')) ||
+        (name == 'planCanje' && can(uid,'canAccessPlanCanje'));
+      allow create: if (name == 'clients' && (can(uid,'canAccessSales') || can(uid,'canAccessClients'))) ||
+        (name == 'categories' && onboarding(uid));
+    }
+    match /users/{uid}/{name}/{id}/payments/{payment} {
+      allow read: if name in ['sales', 'debts'] && can(uid, 'canAccessCapital');
+    }
+    match /providers/{id} {
+      allow read: if request.auth != null && profile(request.auth.uid).get('status', 'enabled') != 'disabled';
+    }
+    match /referralCodes/{id} {
       allow read: if request.auth != null;
-      allow write: if isAdmin(request.auth.uid);
     }
-
-    match /users/{userId}/{collection}/{document=**} {
-      allow read, write: if request.auth != null &&
-        collection != 'profile' && collection != 'config' && (
-        request.auth.uid == userId ||
-        (exists(/databases/$(database)/documents/users/$(request.auth.uid)/profile/main) && 
-         get(/databases/$(database)/documents/users/$(request.auth.uid)/profile/main).data.adminId == userId)
-      );
-    }
-
-    // Reglas para retiro (Accesibles para el usuario y el Dios)
-    match /withdrawalRequests/{requestId} {
+    match /withdrawalRequests/{id} {
       allow create: if request.auth != null && request.resource.data.userId == request.auth.uid;
-      allow read: if request.auth != null && (request.auth.uid == resource.data.userId || isAdmin(request.auth.uid));
-      // La escritura (aprobar) está cubierta por la regla global de isGod() o isAdmin si quisieras delegar
-      allow write: if isAdmin(request.auth.uid); 
+      allow read: if request.auth != null && resource.data.userId == request.auth.uid;
     }
   }
 }

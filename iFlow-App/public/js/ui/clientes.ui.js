@@ -1,3 +1,4 @@
+import { saleDebt } from '../business.js';
 import { formatCurrency, formatDate, formatDateTime, escapeHTML } from './utils.js';
 import { showModal } from './modales.js';
 
@@ -40,29 +41,15 @@ function renderClientsListSection(state) {
         let totalClientDebt = 0;
         if (state.sales) {
           const clientSales = state.sales.filter((s) => s.clientId === client.id);
-          clientSales.forEach((sale) => {
-            const payments = sale.paymentBreakdownUSD || {};
-            let totalPaidExcludingDebt = 0;
-            for (const method in payments) {
-              if (method !== 'clientDebt' && method !== 'debtSettled') {
-                totalPaidExcludingDebt += payments[method];
-              }
-            }
-            totalPaidExcludingDebt += sale.tradeInValueUSD || 0;
-
-            const debtAmount = sale.total - totalPaidExcludingDebt;
-            const settledAmount = sale.debtSettled || 0;
-            const outstanding = debtAmount - settledAmount;
-
-            if (outstanding > 0.01) {
-              totalClientDebt += outstanding;
-            }
-          });
+          totalClientDebt = clientSales.reduce((sum, row) => sum + saleDebt(row).outstandingBalance, 0);
         }
 
         // --- HTML DEL ESTADO DE DEUDA ---
         let debtStatusHtml = '';
-        if (totalClientDebt > 0.01) {
+        const showSales = state.role === 'admin' || state.profile.permissions?.canAccessReports ||
+          state.profile.permissions?.canAccessCapital;
+        if (!showSales) debtStatusHtml = '';
+        else if (totalClientDebt > 0) {
           debtStatusHtml = `
                   <div class="mt-3 p-2 bg-red-50 border border-red-200 rounded text-center">
                       <p class="text-xs text-red-500 font-semibold uppercase">Saldo Pendiente</p>
@@ -92,9 +79,7 @@ function renderClientsListSection(state) {
                               client.phone || 'Sin teléfono'
                             )}</p>
                         </div>
-                        <button class="edit-client-btn text-gray-400 hover:text-blue-500 p-1" data-client='${JSON.stringify(
-                          client
-                        )}'>
+                        <button class="edit-client-btn text-gray-400 hover:text-blue-500 p-1" data-client='${escapeHTML(JSON.stringify(client))}'>
                             <i class="fas fa-pencil-alt"></i>
                         </button>
                     </div>
@@ -105,7 +90,7 @@ function renderClientsListSection(state) {
                     ${debtStatusHtml} </div>
                 
                 <div class="flex items-center justify-between mt-4 pt-3 border-t">
-                    <button class="view-client-history-btn btn-secondary text-xs py-1.5 px-3" data-client-id="${
+                    <button ${showSales ? '' : 'hidden'} class="view-client-history-btn btn-secondary text-xs py-1.5 px-3" data-client-id="${
                       client.id
                     }">
                         <i class="fas fa-history mr-1"></i> Historial
@@ -135,22 +120,7 @@ function renderClientDebtsSection(state) {
   if (!container || !noMessage || !state.sales || !state.clientDebtPayments) return;
 
   const clientDebts = state.sales
-    .map((sale) => {
-      const payments = sale.paymentBreakdownUSD || {};
-      let totalPaidExcludingDebt = 0;
-      for (const method in payments) {
-        if (method !== 'clientDebt' && method !== 'debtSettled') {
-          totalPaidExcludingDebt += payments[method];
-        }
-      }
-      totalPaidExcludingDebt += sale.tradeInValueUSD || 0;
-      const debtAmount = sale.total - totalPaidExcludingDebt;
-      const settledAmount = sale.debtSettled || 0;
-      const outstandingBalance = debtAmount - settledAmount;
-
-      return { ...sale, debtAmount, outstandingBalance };
-    })
-    .filter((sale) => sale.outstandingBalance > 0.01);
+    .map(saleDebt).filter(sale => sale.outstandingBalance > 0);
 
   noMessage.classList.toggle('hidden', clientDebts.length > 0);
 
@@ -267,25 +237,7 @@ function renderClientDebtsHistory(state) {
   if (!container || !noMessage || !state.sales || !state.clientDebtPayments) return;
 
   const settledClientDebts = state.sales
-    .map((sale) => {
-      const payments = sale.paymentBreakdownUSD || {};
-      let totalPaidExcludingDebt = 0;
-      for (const method in payments) {
-        if (method !== 'clientDebt' && method !== 'debtSettled') {
-          totalPaidExcludingDebt += payments[method];
-        }
-      }
-      totalPaidExcludingDebt += sale.tradeInValueUSD || 0;
-      const debtAmount = sale.total - totalPaidExcludingDebt;
-      const settledAmount = sale.debtSettled || 0;
-      const outstandingBalance = debtAmount - settledAmount;
-
-      if (debtAmount > 0.01 && outstandingBalance < 0.01) {
-        return { ...sale, debtAmount };
-      }
-      return null;
-    })
-    .filter(Boolean);
+    .map(saleDebt).filter(sale => sale.debtAmount > 0 && !sale.outstandingBalance);
 
   noMessage.classList.toggle('hidden', settledClientDebts.length > 0);
   if (settledClientDebts.length === 0) {
@@ -368,8 +320,8 @@ function renderClientDebtsHistory(state) {
 
 // --- Modales Específicos de Clientes ---
 
-export function openAddClientModal() {
-  const content = `<form id="client-form-modal" class="space-y-4"><div><label class="block text-sm">Nombre</label><input type="text" id="client-name-modal" class="form-input w-full" required></div><div><label class="block text-sm">Teléfono</label><input type="text" id="client-phone-modal" class="form-input w-full"></div><div><label class="block text-sm">Detalles</label><textarea id="client-details-modal" class="form-textarea w-full"></textarea></div></form>`;
+export function openAddClientModal(origin = 'sale') {
+  const content = `<form id="client-form-modal" data-origin="${origin}" class="space-y-4"><div><label class="block text-sm">Nombre</label><input type="text" id="client-name-modal" class="form-input w-full" required></div><div><label class="block text-sm">Teléfono</label><input type="text" id="client-phone-modal" class="form-input w-full"></div><div><label class="block text-sm">Detalles</label><textarea id="client-details-modal" class="form-textarea w-full"></textarea></div></form>`;
   const footer = `
         <button type="button" class="btn-secondary close-modal-btn px-4 py-2">Cancelar</button>
         <button type="submit" form="client-form-modal" class="btn-primary px-4 py-2">Guardar</button>

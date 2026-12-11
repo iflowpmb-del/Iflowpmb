@@ -275,9 +275,7 @@ export function renderUserProvidersSection(state) {
                 )}</p>
             </div>
             <div class="flex items-center justify-end mt-4 pt-3 border-t gap-2">
-                <button class="edit-provider-btn text-gray-400 hover:text-blue-500 p-2 rounded hover:bg-blue-50 transition-colors" data-provider='${JSON.stringify(
-                  provider
-                )}' title="Editar"><i class="fas fa-edit"></i></button>
+                <button class="edit-provider-btn text-gray-400 hover:text-blue-500 p-2 rounded hover:bg-blue-50 transition-colors" data-provider='${escapeHTML(JSON.stringify(provider))}' title="Editar"><i class="fas fa-edit"></i></button>
                 <button class="delete-provider-btn text-gray-400 hover:text-red-500 p-2 rounded hover:bg-red-50 transition-colors" data-id="${
                   provider.id
                 }" data-name="${escapeHTML(provider.name)}" title="Eliminar"><i class="fas fa-trash"></i></button>

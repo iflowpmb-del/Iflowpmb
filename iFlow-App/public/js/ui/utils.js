@@ -36,8 +36,9 @@ export function formatCurrency(number, currency = 'ARS') {
 export function formatDate(dateString) {
   if (!dateString) return 'N/A';
   // Se añade 'T12:00:00Z' para evitar problemas de zona horaria
-  const date = new Date(dateString + 'T12:00:00Z');
-  return date.toLocaleDateString('es-ES', { year: 'numeric', month: 'long', day: 'numeric' });
+  const date = dateString.toDate?.() || (dateString instanceof Date ? dateString : new Date(dateString + 'T12:00:00Z'));
+  if (!Number.isFinite(date.getTime())) return 'Fecha no disponible';
+  return date.toLocaleDateString('es-AR', { timeZone: 'America/Argentina/Buenos_Aires', year: 'numeric', month: 'long', day: 'numeric' });
 }
 
 /**

@@ -84,7 +84,7 @@ export function renderPlanCanjeSection(state) {
                                             <span class="text-gray-500 sm:text-sm">$</span>
                                         </div>
                                         <input type="number" 
-                                               class="canje-price-input block w-full rounded-md border-gray-300 pl-7 pr-2 focus:border-blue-500 focus:ring-blue-500 sm:text-sm font-bold text-gray-700 py-2" 
+                                               step="0.01" min="0" class="canje-price-input block w-full rounded-md border-gray-300 pl-7 pr-2 focus:border-blue-500 focus:ring-blue-500 sm:text-sm font-bold text-gray-700 py-2"
                                                placeholder="0"
                                                value="${item['89_or_less'] || ''}"
                                                data-id="${item.id}"
@@ -97,7 +97,7 @@ export function renderPlanCanjeSection(state) {
                                             <span class="text-green-600 sm:text-sm">$</span>
                                         </div>
                                         <input type="number" 
-                                               class="canje-price-input block w-full rounded-md border-green-300 pl-7 pr-2 focus:border-green-500 focus:ring-green-500 sm:text-sm font-bold text-green-700 py-2" 
+                                               step="0.01" min="0" class="canje-price-input block w-full rounded-md border-green-300 pl-7 pr-2 focus:border-green-500 focus:ring-green-500 sm:text-sm font-bold text-green-700 py-2"
                                                placeholder="0"
                                                value="${item['90_or_more'] || ''}"
                                                data-id="${item.id}"
@@ -105,7 +105,7 @@ export function renderPlanCanjeSection(state) {
                                     </div>
                                 </td>
                                 <td class="px-6 py-4 whitespace-nowrap text-center text-sm font-medium">
-                                    <button class="edit-canje-btn text-gray-400 hover:text-blue-600 mr-3 transition-colors" title="Editar Nombre" data-id="${item.id}" data-item='${JSON.stringify(item)}'>
+                                    <button class="edit-canje-btn text-gray-400 hover:text-blue-600 mr-3 transition-colors" title="Editar Nombre" data-id="${item.id}" data-item='${escapeHTML(JSON.stringify(item))}'>
                                         <i class="fas fa-pencil-alt"></i>
                                     </button>
                                     <button class="delete-canje-btn text-red-300 hover:text-red-600 transition-colors" title="Eliminar Modelo" data-id="${item.id}" data-modelo="${escapeHTML(item.modelo)}">
@@ -225,11 +225,11 @@ export function showCanjeFormModal(item = null) {
             <div class="grid grid-cols-2 gap-4">
                 <div>
                     <label class="block text-sm font-medium text-gray-700">Precio (${escapeHTML(lowLabel)})</label>
-                    <input type="number" id="canje-89-input" class="form-input w-full p-2" placeholder="0">
+                    <input type="number" min="0" step="0.01" id="canje-89-input" class="form-input w-full p-2" placeholder="0">
                 </div>
                 <div>
                     <label class="block text-sm font-medium text-green-700">Precio (${escapeHTML(highLabel)})</label>
-                    <input type="number" id="canje-90-input" class="form-input w-full p-2" placeholder="0">
+                    <input type="number" min="0" step="0.01" id="canje-90-input" class="form-input w-full p-2" placeholder="0">
                 </div>
             </div>
             <p class="text-xs text-gray-500">* Podrás editar los precios fácilmente desde la lista después.</p>

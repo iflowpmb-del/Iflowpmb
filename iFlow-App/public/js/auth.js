@@ -53,7 +53,7 @@ function showAuthError(message) {
 async function checkAccess(adminId, knownProfile = null) {
   try {
     const profile = knownProfile || (await getDoc(doc(db, `users/${adminId}/profile/main`))).data();
-    return getAccess(profile);
+    return profile?.status === 'disabled' ? { allowed: false, kind: 'none' } : getAccess(profile);
   } catch (error) {
     console.error(`[Auth] Error verificando acceso de ${adminId}:`, error);
     return { allowed: false, kind: 'none' };
@@ -132,6 +132,8 @@ export async function handleGoogleAuth() {
 
 // Función de registro (crea admin por defecto)
 export async function handleRegistration(email, password) {
+  let release;
+  pendingProfileSetup = new Promise(resolve => { release = resolve; });
   try {
     const userCredential = await createUserWithEmailAndPassword(auth, email, password);
     await createAdminProfile(userCredential.user, email);
@@ -144,6 +146,9 @@ export async function handleRegistration(email, password) {
     else if (error.code === 'auth/invalid-email') msg = 'Email inválido.';
     showAuthError(msg);
     throw error;
+  } finally {
+    release();
+    pendingProfileSetup = null;
   }
 }
 
@@ -197,8 +202,11 @@ export function initializeAuth() {
   const appContainer = document.getElementById('app-container');
   const initialLoadingContainer = document.getElementById('initial-loading-container');
 
+  let session = 0;
   onAuthStateChanged(auth, async (user) => {
+    const version = ++session;
     if (pendingProfileSetup) await pendingProfileSetup; // Esperar alta de perfil (Google)
+    if (version !== session) return;
     initialLoadingContainer?.classList.add('hidden'); // Ocultar loading inicial siempre
 
     if (user) {
@@ -209,17 +217,18 @@ export function initializeAuth() {
         userRole = null,
         userAdminId = null,
         userIdToCheckSubscription = null;
-      let loginSuccessful = false; // Flag para controlar el finally
+
 
       try {
         // 1. Obtener Perfil
         const profileRef = doc(db, `users/${user.uid}/profile/main`);
         const profileDoc = await getDoc(profileRef);
 
+        if (version !== session) return;
         if (!profileDoc.exists()) throw new Error('Perfil no encontrado.'); // Error si no hay perfil
 
         userProfileData = profileDoc.data();
-
+        if (userProfileData.status === 'disabled') throw new Error('Usuario deshabilitado.');
         // Vuelta desde Mercado Pago: verificar el pago antes de decidir el acceso.
         const returnedStatus = await syncAfterCheckout();
         const pendingStatus = returnedStatus ? null : await syncIfPending(userProfileData);
@@ -228,7 +237,7 @@ export function initializeAuth() {
         if (changed || returnedStatus || pendingStatus) {
           userProfileData = (await getDoc(profileRef)).data();
         }
-        console.log('[Auth] Perfil encontrado:', userProfileData);
+        if (version !== session) return;
 
         // 2. Determinar Rol y AdminId (Validando)
         userRole = userProfileData.role;
@@ -254,6 +263,7 @@ export function initializeAuth() {
         );
 
         // 4. Decidir Acceso
+        if (version !== session) return;
         if (access.allowed) {
           console.log(`[Auth] Acceso CONCEDIDO (${access.kind}).`);
           authContainer?.classList.add('hidden');
@@ -272,13 +282,8 @@ export function initializeAuth() {
 
           // 5. Cargar datos
           console.log(`[Auth] ===> Llamando a loadAllData(${userAdminId})...`);
-          await loadAllData(userAdminId); // Pasar ID explícitamente
-          console.log('[Auth] ===> loadAllData() completado (aparentemente).');
-          // *** CORRECCIÓN CLAVE ***
-          // Asegurarse de quitar isDataLoading DESPUÉS de que loadAllData termine,
-          // incluso si loadAllData también lo intenta.
-          setState({ isDataLoading: false });
-          loginSuccessful = true; // Marcar éxito para el finally
+          await loadAllData(userAdminId);
+          if (auth.currentUser?.uid !== user.uid || appState.syncError) return;
           if (returnedStatus === 'active') {
             showModal('¡Tu suscripción quedó activa! Gracias por confiar en iFlow Pro.', 'Pago confirmado');
           }
@@ -297,22 +302,19 @@ export function initializeAuth() {
             showPaywall(userRole === 'employee' ? 'none' : access.kind);
           }
           clearFirebaseListeners();
-          resetState({
-            user: { uid: user.uid, email: user.email },
-            role: userRole,
-            adminId: userAdminId,
-          });
+          resetState();
         }
       } catch (error) {
         // Captura errores de getDoc, validación de rol/adminId, checkSubscription, loadAllData
         console.error('[Auth] Error grave durante login/verificación:', error);
-        showAuthError(`Error al verificar cuenta: ${error.message}`);
-        signOut(auth); // Desloguear en caso de error grave
+        if (version !== session || appState.syncError) return;
+        await signOut(auth);
+        showAuthError('Error al verificar cuenta. ' + error.message);
         // Estado ya reseteado por el signOut si ocurre
       } finally {
         // Quitar loading global SIEMPRE al final de todo el proceso de login/verificación
         // (o si falló y se deslogueó)
-        setGlobalLoading(false); // <<<<<<<<<<<<< ASEGURAR QUITAR LOADING AQUÍ >>>>>>>>>>>>
+        if (version === session) setGlobalLoading(false); // Fin de la carga
         console.log('[Auth] Fin del proceso onAuthStateChanged para usuario logueado.');
       }
     } else {
@@ -323,6 +325,7 @@ export function initializeAuth() {
       removeTrialBanner();
       clearFirebaseListeners();
       resetState();
+      document.body.classList.remove('is-loading');
       document.getElementById('modal-container').innerHTML = '';
       setGlobalLoading(false); // Asegurar quitar loading al desloguear
     }

@@ -1,3 +1,4 @@
+import { fixedBalance, localDay } from '../business.js';
 import { WALLET_CONFIG, setState, appState } from '../state.js';
 import { formatCurrency, formatDate, formatDateTime, escapeHTML } from './utils.js';
 import { showModal } from './modales.js';
@@ -7,6 +8,8 @@ import { showModal } from './modales.js';
  * @param {object} state El estado actual de la aplicación.
  */
 export function renderOperationsSections(state) {
+  const date = document.getElementById('daily-expense-date-reg');
+  if (date && !date.value) date.value = localDay();
   renderExpensesSection(state);
   renderDebtsList(state);
   renderDebtsHistory(state);
@@ -114,10 +117,8 @@ function renderDebtsList(state) {
                         }
                     </button>
                     <div class="flex gap-2">
-                        <button class="edit-debt-btn text-gray-400 hover:text-blue-500 p-2" data-debt='${JSON.stringify(
-                          debt
-                        )}'><i class="fas fa-edit"></i></button>
-                        <button class="delete-debt-btn text-gray-400 hover:text-red-500 p-2" data-id="${
+                        <button ${debt.purchaseId || payments.length ? 'hidden' : ''} class="edit-debt-btn text-gray-400 hover:text-blue-500 p-2" data-debt='${escapeHTML(JSON.stringify(debt))}'><i class="fas fa-edit"></i></button>
+                        <button ${debt.purchaseId || payments.length ? 'hidden' : ''} class="delete-debt-btn text-gray-400 hover:text-red-500 p-2" data-id="${
                           debt.id
                         }"><i class="fas fa-trash"></i></button>
                         <button class="settle-our-debt-btn btn-primary py-1.5 px-4 text-sm shadow-sm" data-debt-id="${
@@ -229,29 +230,22 @@ function renderDebtsHistory(state) {
 }
 
 function getFixedExpenseStatus(expense, dailyExpenses, exchangeRate) {
-  const now = new Date();
-  const todayUTC = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
+  const currentMonthID = localDay().slice(0, 7);
+  const todayUTC = new Date(localDay() + 'T00:00:00Z');
   const currentYear = todayUTC.getUTCFullYear();
-  const currentMonth = (todayUTC.getUTCMonth() + 1).toString().padStart(2, '0');
-  const currentMonthID = `${currentYear}-${currentMonth}`;
 
   if (expense.lastPaidMonth === currentMonthID) {
     return { text: 'Pagado este mes', color: 'text-green-500', isPayable: false, remaining: 0 };
   }
 
-  const totalDueUSD = expense.currency === 'ARS' ? expense.amount / exchangeRate : expense.amount;
-
-  const paymentsThisMonth = dailyExpenses.filter(
-    (p) => p.fixedExpenseParentId === expense.id && p.date.startsWith(currentMonthID)
-  );
-  const totalPaidThisMonth = paymentsThisMonth.reduce((sum, p) => sum + p.amountUSD, 0);
-  const remainingAmount = totalDueUSD - totalPaidThisMonth;
+  const remainingAmount = fixedBalance(expense, dailyExpenses, exchangeRate, currentMonthID);
 
   if (remainingAmount < 0.01) {
     return { text: 'Pagado este mes', color: 'text-green-500', isPayable: false, remaining: 0 };
   }
 
-  const paymentDay = expense.paymentDay || 1;
+  const lastDay = new Date(Date.UTC(currentYear, todayUTC.getUTCMonth() + 1, 0)).getUTCDate();
+  const paymentDay = Math.min(lastDay, expense.paymentDay || 1);
   const dueDateUTC = new Date(Date.UTC(currentYear, todayUTC.getUTCMonth(), paymentDay));
   const timeDiff = dueDateUTC.getTime() - todayUTC.getTime();
   const daysDiff = Math.ceil(timeDiff / (1000 * 3600 * 24));
@@ -308,9 +302,7 @@ function renderExpensesSection(state) {
                           ? `<button class="btn-primary px-3 py-1 text-sm pay-fixed-expense-btn" data-id="${exp.id}">Pagar</button>`
                           : `<span class="px-3 py-1 text-sm text-gray-400">Pagado</span>`
                       }
-                      <button class="edit-fixed-expense-btn p-2 text-gray-400 hover:text-blue-500" data-expense='${JSON.stringify(
-                        exp
-                      )}'><i class="fas fa-edit"></i></button>
+                      <button class="edit-fixed-expense-btn p-2 text-gray-400 hover:text-blue-500" data-expense='${escapeHTML(JSON.stringify(exp))}'><i class="fas fa-edit"></i></button>
                       <button class="delete-fixed-expense-btn p-2 text-gray-400 hover:text-red-500" data-id="${
                         exp.id
                       }"><i class="fas fa-trash"></i></button>
@@ -475,7 +467,7 @@ function renderCollapsibleSections(state) {
 // --- Modales Específicos de Operaciones ---
 
 export function openEditDebtModal(debt) {
-  const content = `<form id="edit-debt-form" class="space-y-4" data-id="${
+  const content = `<form id="edit-debt-form" data-revision="${debt.revision || 0}" class="space-y-4" data-id="${
     debt.id
   }"><div><label class="block text-sm">Nombre</label><input type="text" id="edit-debtor-name" class="form-input w-full" value="${escapeHTML(
     debt.debtorName
@@ -485,7 +477,7 @@ export function openEditDebtModal(debt) {
   <div>
         <label class="block text-sm">Monto</label>
         <div class="flex items-center gap-2">
-            <input type="number" id="edit-debt-amount" data-form-type="debt-edit" class="currency-input form-input w-full" value="${
+            <input type="number" min="0.01" step="0.01" id="edit-debt-amount" data-form-type="debt-edit" class="currency-input form-input w-full" value="${
               debt.amount
             }" required>
             <select id="edit-debt-currency" data-form-type="debt-edit" class="currency-select form-select">

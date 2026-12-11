@@ -49,74 +49,25 @@ export function renderApp(state) {
   header.style.display = 'flex';
   nav.style.display = 'block';
 
-  const isAdmin = role === 'admin';
-
-  const permissions = profile?.permissions || {};
-
-
-  const hasPermissions = Object.keys(permissions).length > 0;
-
-  // Condición de visibilidad: Aplicar lógica solo si es admin O si es empleado Y tenemos los permisos.
-  if (isAdmin || hasPermissions) {
-    document.querySelectorAll('.main-tab-btn').forEach((tab) => {
-      const sectionKey = tab.dataset.section;
-      let shouldShow = isAdmin;
-
-      if (!isAdmin) {
-        // Aplicar lógica de permisos solo si es empleado
-        shouldShow = false;
-
-        switch (sectionKey) {
-          case 'capital':
-            shouldShow = !!permissions.canAccessCapital;
-            break;
-          case 'ventas':
-            shouldShow = !!permissions.canAccessSales;
-            break;
-          case 'inventario':
-            // Acceso a stock o categorías
-            shouldShow = !!permissions.canAccessStock || !!permissions.canAccessCategories;
-            break;
-          case 'clientes':
-            shouldShow = !!permissions.canAccessClients;
-            break;
-          case 'operaciones':
-            // Acceso a deudas de proveedores o capital (para gastos)
-            shouldShow = !!permissions.canAccessUserProviders || !!permissions.canAccessCapital;
-            break;
-          case 'reportes':
-            // Se asocia a ventas
-            shouldShow = !!permissions.canAccessSales;
-            break;
-          case 'providers':
-            // Proveedores Públicos
-            shouldShow = !!permissions.canAccessUserProviders;
-            break;
-          case 'empleados':
-            shouldShow = false; // Solo visible para admin
-            break;
-          default:
-            shouldShow = false;
-        }
-      }
-
-      // Aseguramos que la pestaña de empleados sea solo para Admin
-      if (sectionKey === 'empleados' && !isAdmin) {
-        shouldShow = false;
-      }
-
-      // Aplicación de estilos de visibilidad (¡Usando !important para evitar conflictos CSS!)
-      tab.style.setProperty('display', shouldShow ? 'inline-block' : 'none', 'important');
-    });
-  } else {
-    // Estado intermedio sin permisos: No hacemos nada para no ocultar pestañas ya mostradas.
-    // Esto es vital para evitar el "flashing" de pestañas vacías.
-  }
-
-
-  document.querySelectorAll('.admin-only-item').forEach((item) => {
-    item.style.display = isAdmin ? 'block' : 'none';
+  const admin = role === 'admin';
+  const allowed = key => admin || !!profile.permissions?.[key];
+  const sections = {
+    capital: allowed('canAccessCapital'), ventas: allowed('canAccessSales'),
+    clientes: allowed('canAccessClients'), reportes: allowed('canAccessReports'),
+    inventario: allowed('canAccessStock') || allowed('canAccessCategories') || allowed('canAccessUserProviders'),
+    operaciones: allowed('canAccessCapital'), providers: allowed('canAccessUserProviders'),
+    plancanje: allowed('canAccessPlanCanje'),
+  };
+  document.querySelectorAll('.main-tab-btn').forEach(tab => {
+    const visible = admin || sections[tab.dataset.section];
+    tab.style.setProperty('display', visible ? 'inline-block' : 'none', 'important');
   });
+  document.querySelectorAll('.admin-only-item, #edit-business-name-icon').forEach(item => {
+    item.style.display = admin ? '' : 'none';
+  });
+  const rateInput = document.getElementById('dolar-widget-offset-input');
+  if (rateInput) rateInput.disabled = !admin;
+
 
   const sectionsAreMissing = !document.getElementById('section-capital');
   if (sectionsAreMissing) {
@@ -125,6 +76,21 @@ export function renderApp(state) {
 
   // Ahora renderizamos el contenido de las secciones con las funciones importadas
   renderAllSections(state);
+  const subAccess = {
+    stock: allowed('canAccessStock'), registrar: allowed('canAccessStock'),
+    categorias: allowed('canAccessCategories'), proveedores: allowed('canAccessUserProviders'),
+    historial: allowed('canAccessReports') || allowed('canAccessCapital'),
+    vendedores: admin, deudas: allowed('canAccessCapital'),
+  };
+  document.querySelectorAll('.sub-tab-btn[data-sub-tab]').forEach(button => {
+    button.hidden = subAccess[button.dataset.subTab] === false;
+  });
+  if (!allowed('canAccessCapital')) {
+    document.querySelectorAll('.delete-sale-btn, .settle-client-debt-btn').forEach(button => button.hidden = true);
+  }
+  if (!admin) {
+    document.querySelectorAll('#config-canje-low-btn, #config-canje-high-btn').forEach(button => button.hidden = true);
+  }
   renderHeader(state);
 }
 
@@ -165,7 +131,7 @@ function renderHeader(state) {
     if (profile.marketRate) {
       statusEl.innerHTML = `
             <i class="fas fa-circle text-green-500"></i>
-            <span>Actualizado</span>
+            <span>${state.rateIsCurrent ? 'Actualizado' : 'Última cotización guardada'}</span>
         `;
     } else {
       statusEl.innerHTML = `
@@ -192,7 +158,6 @@ function renderAllSections(state) {
   renderPublicProvidersSection(state);
   renderUserProvidersSection(state);
   renderPlanCanjeSection(state);
-  renderEmpleadosSection(state);
 
   updateSaleBalance(state);
 
@@ -206,7 +171,10 @@ function renderAllSections(state) {
       switchTab(firstVisibleTab.dataset.section);
     } else {
       // Fallback si no encuentra nada visible (lo cual no debería pasar para el Admin)
-      switchTab('capital');
+      document.querySelectorAll('.main-section').forEach(el => el.classList.add('hidden'));
+      const loader = document.getElementById('loading-container');
+      loader.textContent = 'Pedile al administrador que te asigne permisos.';
+      loader.classList.remove('hidden');
     }
   }
 
@@ -328,11 +296,10 @@ function getAppSectionsHTML() {
               <div class="flex items-center"><input id="has-trade-in" type="checkbox" class="h-4 w-4"><label for="has-trade-in" class="ml-3">Recibir equipo en parte de pago</label></div>
               <div id="trade-in-details" class="hidden my-4 space-y-4 border-l-4 pl-4 py-2"></div>
               <div class="grid grid-cols-2 lg:grid-cols-5 gap-4">
-                <div><label class="text-sm">Efectivo (ARS)</label><input type="number" data-payment="ars" class="payment-input form-input w-full p-2 mt-1" value="0"><p id="ars-usd-display" class="text-xs text-gray-500 h-4 mt-1"></p></div>
-                <div><label class="text-sm">Digital (ARS)</label><input type="number" data-payment="mp" class="payment-input form-input w-full p-2 mt-1" value="0"><p id="mp-usd-display" class="text-xs text-gray-500 h-4 mt-1"></p></div>
-                <div><label class="text-sm">Dólares (USD)</label><input type="number" data-payment="usd" class="payment-input form-input w-full p-2 mt-1" value="0"></div>
-                <div><label class="text-sm">USDT</label><input type="number" data-payment="usdt" class="payment-input form-input w-full p-2 mt-1" value="0"></div>
-                <div><label class="text-sm">Deuda Cliente (USD)</label><input type="number" data-payment="clientDebt" class="payment-input form-input w-full p-2 mt-1" value="0"></div>
+                <div><label class="text-sm">Efectivo (ARS)</label><input type="number" step="0.01" min="0" data-payment="ars" class="payment-input form-input w-full p-2 mt-1" value="0"><p id="ars-usd-display" class="text-xs text-gray-500 h-4 mt-1"></p></div>
+                <div><label class="text-sm">Digital (ARS)</label><input type="number" step="0.01" min="0" data-payment="mp" class="payment-input form-input w-full p-2 mt-1" value="0"><p id="mp-usd-display" class="text-xs text-gray-500 h-4 mt-1"></p></div>
+                <div><label class="text-sm">Dólares (USD)</label><input type="number" step="0.01" min="0" data-payment="usd" class="payment-input form-input w-full p-2 mt-1" value="0"></div>
+                <div><label class="text-sm">USDT</label><input type="number" step="0.01" min="0" data-payment="usdt" class="payment-input form-input w-full p-2 mt-1" value="0"></div>
               </div>
             </div>
             <div class="space-y-4 p-4 border-b">
@@ -346,20 +313,38 @@ function getAppSectionsHTML() {
                 </div>
                 <div id="commission-container" class="hidden">
                   <label for="commission-amount" class="block text-sm">Comisión Vendedor (USD)</label>
-                  <input type="number" id="commission-amount" class="form-input w-full p-3 mt-1" value="0">
+                  <input type="number" min="0" step="0.01" id="commission-amount" class="form-input w-full p-3 mt-1" value="0">
                 </div>
+              </div>
+              <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 mt-3">
+                <label class="text-sm">Costo financiero sobre la venta (%)
+                  <input id="finance-fee-percent" type="number" min="0" max="100" step="0.01" value="0" class="form-input w-full p-2 mt-1">
+                </label>
+                <label class="text-sm">Caja para comisión, costo financiero y encargo
+                  <select id="sale-cost-wallet" class="form-select w-full p-2 mt-1">
+                    <option value="usd">Dólares</option><option value="ars">Efectivo en pesos</option>
+                    <option value="mp">Mercado Pago</option><option value="usdt">USDT</option>
+                  </select>
+                </label>
+                <label id="custom-cost-container" class="text-sm hidden">Costo pagado por el encargo (USD)
+                  <input type="number" min="0.01" step="0.01" id="custom-sale-cost" class="form-input w-full p-2 mt-1">
+                </label>
               </div>
             </div>
             <div class="space-y-4 p-4">
               <h3 class="text-xl font-semibold">5. Cierre y Resumen</h3>
               <div class="grid grid-cols-1 md:grid-cols-2 gap-6">
                 <div><label class="block text-sm">Fecha de Venta</label><input type="date" id="sale-date" class="form-input w-full p-3" required></div>
-                <div><label class="block text-sm">Garantía (días)</label><input type="number" id="warranty-days" class="form-input w-full p-3" value="30" required></div>
+                <div><label class="block text-sm">Garantía (días)</label><input type="number" min="0" id="warranty-days" class="form-input w-full p-3" value="30" required></div>
               </div>
+              <label class="block text-sm">Descuento sobre el total (USD)
+                <input id="sale-discount-input" type="number" step="0.01" min="0" value="0" class="form-input w-full p-3">
+              </label>
               <div><label class="block text-sm">Notas</label><textarea id="notes" rows="2" class="form-textarea w-full p-3"></textarea></div>
               <div id="sale-summary" class="mt-4 p-4 rounded-lg bg-gray-100 space-y-2"></div>
             </div>
-            <div><button type="submit" class="w-full btn-primary py-3 text-lg">Finalizar Venta</button></div>
+            <div class="flex gap-3"><button type="button" id="clear-sale" class="btn-secondary px-4">Limpiar</button>
+              <button type="submit" class="w-full btn-primary py-3 text-lg">Finalizar venta</button></div>
           </form>
         </div>
       </div>
@@ -548,7 +533,7 @@ function getAppSectionsHTML() {
                   <div>
                     <label class="block text-sm">Monto</label>
                     <div class="flex items-center gap-2">
-                      <input type="number" id="fixed-expense-amount-reg" data-form-type="fixed-expense-reg" class="currency-input form-input w-full p-2" required>
+                      <input type="number" min="0.01" step="0.01" id="fixed-expense-amount-reg" data-form-type="fixed-expense-reg" class="currency-input form-input w-full p-2" required>
                       <select id="fixed-expense-currency-reg" data-form-type="fixed-expense-reg" class="currency-select form-select p-2">
                         <option value="USD">USD</option>
                         <option value="ARS">ARS</option>
@@ -565,7 +550,7 @@ function getAppSectionsHTML() {
                   <div>
                     <label class="block text-sm">Monto</label>
                     <div class="flex items-center gap-2">
-                      <input type="number" id="daily-expense-amount-reg" data-form-type="daily-expense-reg" class="currency-input form-input w-full p-2" required>
+                      <input type="number" min="0.01" step="0.01" id="daily-expense-amount-reg" data-form-type="daily-expense-reg" class="currency-input form-input w-full p-2" required>
                       <select id="daily-expense-currency-reg" data-form-type="daily-expense-reg" class="currency-select form-select p-2">
                         <option value="USD">USD</option>
                         <option value="ARS">ARS</option>
@@ -619,7 +604,7 @@ function getAppSectionsHTML() {
                   <div>
                     <label class="block text-sm font-medium text-gray-700">Monto</label>
                     <div class="flex items-center gap-2">
-                      <input type="number" id="debt-amount" data-form-type="debt-create" class="currency-input mt-1 form-input w-full p-2" required>
+                      <input type="number" min="0.01" step="0.01" id="debt-amount" data-form-type="debt-create" class="currency-input mt-1 form-input w-full p-2" required>
                       <select id="debt-currency" data-form-type="debt-create" class="currency-select mt-1 form-select p-2">
                         <option value="USD">USD</option>
                         <option value="ARS">ARS</option>
@@ -788,9 +773,13 @@ export function switchTab(activeKey) {
     .forEach((section) =>
       section.classList.toggle('hidden', !section.id.startsWith(`section-${activeKey}`))
     );
+  if (activeKey === 'empleados') renderEmpleadosSection(appState);
   if (activeKey === 'capital') switchSubTab('capital', 'principal');
   if (activeKey === 'ventas') switchSubTab('ventas', 'nueva');
-  if (activeKey === 'inventario') switchSubTab('inventario', 'stock');
+  if (activeKey === 'inventario') {
+    const first = document.querySelector('.sub-tab-btn[data-hub="inventario"]:not([hidden])');
+    if (first) switchSubTab('inventario', first.dataset.subTab);
+  }
   if (activeKey === 'operaciones') switchSubTab('operaciones', 'gastos');
   if (activeKey === 'reportes') switchSubTab('reportes', 'dashboard');
   if (activeKey === 'clientes') switchSubTab('clientes', 'lista');

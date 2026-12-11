@@ -12,6 +12,7 @@ export const WALLET_CONFIG = {
     type: 'asset',
   },
   debt: { name: 'Deudas (USD)', currency: 'USD', icon: 'fas fa-receipt', type: 'liability' },
+  depositsUSD: { name: 'Señas pendientes de entrega (USD)', currency: 'USD', type: 'liability' },
 };
 
 export const DEFAULT_CATEGORIES = [
@@ -692,7 +693,7 @@ const initialState = {
   },
 };
 
-export let appState = { ...initialState };
+export let appState = JSON.parse(JSON.stringify(initialState));
 let listeners = [];
 
 export function subscribe(listener) {

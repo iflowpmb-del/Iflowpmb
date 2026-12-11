@@ -1,6 +1,6 @@
 import { appState } from '../state.js';
 import { getSubcollectionData } from '../api.js';
-import { formatCurrency, formatDateTime } from './utils.js';
+import { formatCurrency, formatDateTime, escapeHTML } from './utils.js';
 
 /**
  * Muestra un modal genérico en la pantalla con el contenido proporcionado.
@@ -74,6 +74,7 @@ export async function openPaymentModal(options) {
     paymentType,
     targetId,
     totalAmount,
+    originalARS,
     entityName,
     allowPartial,
     expenseData,
@@ -113,27 +114,28 @@ export async function openPaymentModal(options) {
               data-payment-type="${paymentType}" 
               data-target-id="${targetId || ''}" 
               data-total-amount="${totalAmount}"
-              ${expenseData ? `data-expense-data='${JSON.stringify(expenseData)}'` : ''}>
+              ${expenseData ? `data-expense-data='${escapeHTML(JSON.stringify(expenseData))}'` : ''}>
             
-            <p class="text-center">Total a pagar para <strong class="text-green-600">${entityName}</strong>:</p>
+            <p class="text-center">${paymentType === 'settleClientDebt' ? 'A cobrar' : 'A pagar'} · <strong class="text-green-600">${escapeHTML(entityName)}</strong>:</p>
             <p class="text-center text-3xl font-bold">${formatCurrency(totalAmount, 'USD')}</p>
             
+            ${originalARS ? '<p class="text-center">Saldo en pesos ' + formatCurrency(originalARS,'ARS') + '</p>' : ''}
             <div class="grid grid-cols-2 gap-4 pt-4 border-t">
                 <div>
                     <label class="block text-sm">Efectivo (ARS) <span class="text-gray-400 font-normal">- Saldo: ${formatCurrency(capital.ars || 0, 'ARS')}</span></label>
-                    <input type="number" step="any" data-wallet="ars" class="payment-input-modal form-input w-full" placeholder="0">
+                    <input type="number" min="0" step="0.01" data-wallet="ars" class="payment-input-modal form-input w-full" placeholder="0">
                 </div>
                  <div>
                     <label class="block text-sm">Digital (ARS) <span class="text-gray-400 font-normal">- Saldo: ${formatCurrency(capital.mp || 0, 'ARS')}</span></label>
-                    <input type="number" step="any" data-wallet="mp" class="payment-input-modal form-input w-full" placeholder="0">
+                    <input type="number" min="0" step="0.01" data-wallet="mp" class="payment-input-modal form-input w-full" placeholder="0">
                 </div>
                  <div>
                     <label class="block text-sm">Dólares (USD) <span class="text-gray-400 font-normal">- Saldo: ${formatCurrency(capital.usd || 0, 'USD')}</span></label>
-                    <input type="number" step="0.01" data-wallet="usd" class="payment-input-modal form-input w-full" placeholder="0">
+                    <input type="number" min="0" step="0.01" data-wallet="usd" class="payment-input-modal form-input w-full" placeholder="0">
                 </div>
                  <div>
                     <label class="block text-sm">USDT <span class="text-gray-400 font-normal">- Saldo: ${formatCurrency(capital.usdt || 0, 'USDT')}</span></label>
-                    <input type="number" step="0.01" data-wallet="usdt" class="payment-input-modal form-input w-full" placeholder="0">
+                    <input type="number" min="0" step="0.01" data-wallet="usdt" class="payment-input-modal form-input w-full" placeholder="0">
                 </div>
             </div>
             <div class="mt-4 p-3 bg-gray-100 rounded-lg text-sm">
@@ -158,7 +160,7 @@ export async function openPaymentModal(options) {
 
   const footer = `
         <button type="button" class="btn-secondary close-modal-btn px-4 py-2">Cancelar</button>
-        <button type="submit" form="payment-form-modal" class="btn-primary px-4 py-2">Confirmar Pago</button>
+        <button type="submit" form="payment-form-modal" class="btn-primary px-4 py-2">${paymentType === 'settleClientDebt' ? 'Confirmar cobro' : 'Confirmar pago'}</button>
     `;
 
   showModal(content, 'Registrar Pago', footer);
